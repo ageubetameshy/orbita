@@ -58,8 +58,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      # Sem passo "Setup Android SDK": o runner ubuntu-latest já traz o
+      # Android SDK instalado (ANDROID_HOME/ANDROID_SDK_ROOT configurados)
+      # e o Gradle o encontra sozinho. O passo android-actions/setup-android@v3
+      # sem configuração tentava instalar o pacote legado "tools", que não
+      # existe mais ("Failed to find package 'tools'", sdkmanager exit 1),
+      # e derrubava o build em 29s antes mesmo do Gradle rodar.
 
       - name: Restaurar a keystore fixa a partir do secret
         run: |
