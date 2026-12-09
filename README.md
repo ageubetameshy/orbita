@@ -1,0 +1,131 @@
+# Órbita — Controle de ponto
+
+Aplicativo de controle de ponto recriado a partir da engenharia reversa do
+aplicativo de controle de ponto com visual e regras iguais aos da plataforma Órbita do usuário. É uma recriação própria, com estrutura e visual próprios — não é uma cópia do aplicativo original que serviu de inspiração.
+
+> **Sem servidor, sem login, sem conta.** Os dados ficam salvos só no
+> navegador de quem abre o app (localStorage). Cada pessoa tem os seus dados.
+>
+> O nome visível do app é **Órbita**. O pacote Android usado no APK é
+> `com.ageu.punchin`, para instalar ao lado do aplicativo original.
+
+## O que ele faz
+
+- **Abertura zerada:** se não houver empresa configurada, a primeira tela é
+  a configuração **“Sua empresa”** — nome da empresa (obrigatório), cargo
+  (opcional), escala de trabalho (**Manual / 5x2 / 6x1 / 12x36**), carga
+  horária com digitação da direita para a esquerda (1200 vira 12:00),
+  entrada prevista, intervalo, tolerância, saldo inicial do banco e dia de
+  referência para 6x1 e 12x36. Só depois de concluir aparece a tela Hoje.
+- **Hoje:** seletor de dia com setas (“Qua, 9 de Dezembro”), relógio ao vivo, botão amarelo **“Bater ponto”** com digital que abre o Novo registro com o horário atual, resumo (Trabalhado, Saldo do dia, Saldo total, Horas extras), texto “Carga esperada hoje: … · folga automática da escala · período em andamento” e sugestões de batidas apagadinhas, com a próxima batida primeiro. O botão **“+ Batida manual”** é roxo.
+- **Novo registro:** 4 tipos de batida (entrada, intervalo, volta, saída),
+  seletor de hora com −/+ (passos de 5 min), “Do dia seguinte”, anexar foto,
+  tag, “Obter localização” (GPS de verdade), nome do local e descrição
+  (0/200). Sem espaço de anúncio.
+- **Intervalo e volta são opcionais:** só entrada + saída já conta o período
+  inteiro como trabalhado, sem desconto. Com as 4 batidas, o intervalo é
+  descontado. Saldo dentro da tolerância conta como zero.
+- **Calendário mensal:** deslize ou setas para trocar de mês; folgas
+  automáticas da escala com selo laranja **“Folga”** (ícone de cama,
+  retângulo de pontas redondas); bolinha **verde** (dia certo), **vermelha**
+  (dia errado/inconsistente), **preta** (ainda sem batida / dia futuro) e
+  **roxa** (dia abonado). Dia de hoje abonado fica com quadrado roxo,
+  bolinha branca e letras/números brancos. Legenda completa e totais do mês.
+- **Relatório:** espelho do mês dia a dia, totais, gráfico simples de horas
+  por dia e exportação em Excel (`.xlsx`).
+- **Ajustes:** só 3 cartões — **Configurar carga horária** (ícone de relógio amarelo), **Backup** (ícone de download roxo) e **Apagar registros** (ícone cinza). Cada um abre sua tela; o Voltar fica dentro do menu de 3 pontinhos. **Apagar registros apaga tudo** — batidas, marcações, fotos **e as configurações** (empresa, escala e carga) — e o app volta para a tela inicial de configuração “Sua empresa”, como na primeira abertura.
+- **Backup em JSON:** “Exportar backup JSON” guarda **todo o banco de
+  dados** — empresa, escalas, batidas, marcações e **fotos em base64**.
+  “Importar backup JSON” restaura tudo, com confirmação. Guarde o arquivo
+  no Google Drive para restaurar em outro aparelho. O Excel é só relatório,
+  não é backup. Não há mais backup em `.txt`.
+
+## Como instalar e rodar
+
+Pré-requisitos: **Node.js 18+** e **npm**.
+
+```bash
+npm install     # instala as dependências (React, Vite, SheetJS)
+npm run dev     # abre em http://localhost:5173
+npm run build   # gera a versão pronta em dist/
+npm run preview # serve a versão de produção localmente
+```
+
+## Como gerar o APK no GitHub Actions (build limpo, assinado)
+
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.6,
+versionCode 6). A pasta `android/` **não** é versionada: o workflow
+`.github/workflows/build-apk.yml` gera ela no GitHub Actions com
+`npx cap add android` e aplica versão + assinatura com
+`tools/patch-android.js`. O workflow faz o build limpo na nuvem e
+assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
+isso o APK 1.0.6 instala por cima delas sem conflito de pacote.
+
+1. Suba só os arquivos essenciais para o repositório (dá pelo upload
+   web do GitHub, arquivo por arquivo): `package.json`,
+   `package-lock.json`, `vite.config.ts`, `tsconfig.json`,
+   `tsconfig.node.json`, `index.html`, `capacitor.config.ts`,
+   `README.md`, `.gitignore`, `src/*`, `tools/*` e
+   `.github/workflows/build-apk.yml`. Não suba a keystore nem senhas
+   — o `.gitignore` já os exclui.
+2. No repositório, vá em **Settings → Secrets and variables → Actions →
+   New repository secret** e crie estes 4 secrets (só os nomes; os valores
+   ficam só no GitHub):
+   - `ANDROID_KEYSTORE_BASE64` — base64 da keystore fixa do Órbita
+   - `ANDROID_KEY_ALIAS` — alias da chave
+   - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
+   - `ANDROID_KEY_PASSWORD` — senha da chave
+3. Vá em **Actions → Build APK Órbita → Run workflow**.
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.6-apk**
+   (`app-release.apk`).
+
+## Como publicar no GitHub Pages
+
+1. Crie um repositório no GitHub (pode ser privado) e suba esta pasta:
+   ```bash
+   git init
+   git add .
+   git commit -m "Órbita"
+   git branch -M main
+   git remote add origin https://github.com/SEU-USUARIO/orbita.git
+   git push -u origin main
+   ```
+   Não suba `node_modules/` nem `dist/` — o `.gitignore` já os exclui.
+2. No GitHub, vá em **Settings → Pages → Build and deployment** e escolha
+   **GitHub Actions**, ou use o fluxo “Static HTML” com a pasta `dist/`
+   gerada por `npm run build`.
+   - Como o `vite.config.ts` usa `base: './'`, o site funciona também em
+     subpasta (`https://SEU-USUARIO.github.io/orbita/`).
+3. Quem abrir o link usa a **sua própria cópia**: os dados ficam salvos no
+   navegador de cada pessoa e não são compartilhados com ninguém.
+
+> Para distribuir por arquivo único, rode `npm run build` e envie o
+> `dist/index.html` com os arquivos de `dist/assets/`.
+
+## Estrutura do projeto
+
+```
+orbita/
+├── index.html          # página de entrada (Vite)
+├── package.json        # dependências e scripts (npm install / dev / build)
+├── package-lock.json   # versões exatas das dependências
+├── tsconfig.json       # configuração do TypeScript
+├── vite.config.ts      # configuração do Vite (base './' p/ GitHub Pages)
+├── README.md           # este arquivo
+├── src/
+│   ├── main.tsx        # ponto de entrada do React
+│   ├── App.tsx         # telas: Sua empresa, Hoje, Novo registro,
+│   │                   # Calendário, Relatório, Ajustes e Backup
+│   ├── ponto.ts        # regras de cálculo (carga, saldo, banco de horas,
+│   │                   # folgas, bolinhas do calendário, sugestões)
+│   ├── index.css       # tema da plataforma (fundo #f4f4f2, âmbar #ffc107, roxo #50409a, fonte Archivo)
+│   └── vite-env.d.ts   # tipos do Vite
+└── tools/
+    └── README.md       # utilitários de apoio (pasta reservada)
+```
+
+## Privacidade
+
+Não há conta, servidor ou envio de dados para lugar nenhum. Fotos,
+localização e batidas ficam no aparelho. O backup JSON só sai do aparelho
+quando **você** exporta o arquivo — e só volta quando **você** importa.
