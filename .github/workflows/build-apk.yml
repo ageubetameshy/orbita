@@ -52,11 +52,15 @@ jobs:
       - name: Sincronizar Capacitor (copia a dist para o projeto Android)
         run: npx cap sync
 
-      - name: Setup JDK 17
+      # JDK 21 (não 17): o projeto Capacitor Android exige Java 21 —
+      # com JDK 17 o Gradle falhava em 1m05s com
+      # "error: invalid source release: 21" em
+      # :capacitor-android:compileReleaseJavaWithJavac.
+      - name: Setup JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       # Sem passo "Setup Android SDK": o runner ubuntu-latest já traz o
       # Android SDK instalado (ANDROID_HOME/ANDROID_SDK_ROOT configurados)
