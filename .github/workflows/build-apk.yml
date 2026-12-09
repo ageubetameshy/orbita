@@ -1,0 +1,87 @@
+# Build do APK do Órbita no GitHub Actions
+#
+# Como usar:
+# 1. Suba este projeto para um repositório no GitHub.
+# 2. Em Settings > Secrets and variables > Actions, crie os secrets:
+#      ANDROID_KEYSTORE_BASE64  (base64 da keystore fixa do Órbita)
+#      ANDROID_KEY_ALIAS        (alias da chave, ex.: orbita)
+#      ANDROID_KEYSTORE_PASSWORD
+#      ANDROID_KEY_PASSWORD
+#    Os valores ficam SÓ nos secrets do GitHub — nunca no código.
+# 3. Em Actions, rode o workflow "Build APK Órbita" (Run workflow).
+# 4. Baixe o APK em Artifacts (Orbita-1.0.6-apk).
+#
+# O APK sai assinado com a mesma keystore fixa das versões 1.0.3–1.0.5,
+# pacote com.ageu.punchin, versionCode 6, versionName 1.0.6 — por isso
+# instala por cima do 1.0.3/1.0.4/1.0.5 sem conflito de pacote.
+#
+# A pasta android/ NÃO é versionada: ela é gerada aqui mesmo pelo
+# `npx cap add android` e corrigida por tools/patch-android.js (versão
+# 1.0.6 + signingConfigs da keystore fixa). Por isso o repositório só
+# precisa dos arquivos da raiz + src/ + .github/ + tools/ — dá para subir
+# tudo pelo upload web do GitHub, arquivo por arquivo.
+
+name: Build APK Órbita
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Instalar dependências e compilar a web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Gerar o projeto Android e aplicar versão/assinatura
+        run: |
+          npx cap add android
+          node tools/patch-android.js
+
+      - name: Sincronizar Capacitor (copia a dist para o projeto Android)
+        run: npx cap sync
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Restaurar a keystore fixa a partir do secret
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/orbita-release.keystore
+          # keystore.properties fica em android/ (rootProject) e o storeFile
+          # é relativo a android/app/, onde está a keystore e o build.gradle.
+          cat > android/keystore.properties <<EOF
+          storeFile=orbita-release.keystore
+          storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
+          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
+          EOF
+
+      - name: Build do APK release (Gradle)
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Publicar o APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Orbita-1.0.6-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
