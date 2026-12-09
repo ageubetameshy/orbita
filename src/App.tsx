@@ -380,6 +380,25 @@ function NovoRegistro({
   const [photo, setPhoto] = useState<string | undefined>(editing?.photo)
   const [showTagInfo, setShowTagInfo] = useState(false)
   const [viewPhoto, setViewPhoto] = useState(false)
+  // Seletor de hora nativo: o horário era só uma <div> sem clique e o botão
+  // do relógio só colocava o horário atual — no WebView do Capacitor (APK)
+  // isso não abria nada, enquanto na plataforma o campo abria o relógio.
+  // O <input type="time"> oculto abaixo abre o relógio nativo do Android
+  // via showPicker() (com fallback para click()); o próprio horário
+  // (timebox) é o seletor — tocar nele chama openTimePicker(). Não há botão
+  // de relógio nem emoji ao lado do horário: só −, horário clicável e +.
+  const timeInputRef = useRef<HTMLInputElement>(null)
+  function openTimePicker() {
+    const el = timeInputRef.current
+    if (!el) return
+    try {
+      const picker = (el as HTMLInputElement & { showPicker?: () => void }).showPicker
+      if (typeof picker === 'function') picker.call(el)
+      else el.click()
+    } catch {
+      el.click()
+    }
+  }
 
   const step = (delta: number) => {
     const m = (toMinutes(time) + delta + 1440) % 1440
@@ -442,12 +461,16 @@ function NovoRegistro({
           <p className="center muted">Configurações do registro</p>
           <div className="timectrl">
             <button aria-label="Diminuir 5 minutos" onClick={() => step(-5)}>−</button>
-            <div className="timebox"><span>{time}</span></div>
+            <button type="button" className="timebox" onClick={openTimePicker} aria-label="Escolher horário"><span>{time}</span></button>
             <button aria-label="Aumentar 5 minutos" onClick={() => step(5)}>+</button>
-            <button className="iconbtn" aria-label="Usar horário atual" onClick={() => {
-              const n = new Date()
-              setTime(`${pad(n.getHours())}:${pad(n.getMinutes())}`)
-            }}>🕐</button>
+            <input
+              ref={timeInputRef}
+              type="time"
+              value={time}
+              aria-label="Escolher horário"
+              onChange={(e) => { if (e.target.value) setTime(e.target.value) }}
+              style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
+            />
           </div>
           <p className="center muted">{fmtShortDate(date)}</p>
           <div className="field">
