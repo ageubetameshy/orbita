@@ -71,7 +71,22 @@ jobs:
 
       - name: Restaurar a keystore fixa a partir do secret
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/orbita-release.keystore
+          # O base64 pode chegar com quebras de linha/espaços (colar manual no
+          # GitHub): remove todo whitespace antes de decodificar, senão o
+          # base64 falha ou gera um arquivo truncado/corrompido. Usa printf
+          # (não echo) para não acrescentar nada ao conteúdo.
+          printf '%s' "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | tr -d ' \n\r\t' | base64 -d > android/app/orbita-release.keystore
+          # A keystore fixa do Órbita tem exatamente 2712 bytes. Se o secret
+          # ANDROID_KEYSTORE_BASE64 foi colado incompleto/truncado, o arquivo
+          # sai com outro tamanho e a assinatura falharia no Gradle com
+          # "KeytoolException: Failed to read key ... : null" — falha aqui,
+          # com mensagem clara, em vez de falhar lá no fim.
+          SIZE=$(stat -c%s android/app/orbita-release.keystore)
+          echo "Keystore restaurada: $SIZE bytes (esperado: 2712)"
+          if [ "$SIZE" -ne 2712 ]; then
+            echo "::error::Keystore restaurada com $SIZE bytes, esperado 2712 — o secret ANDROID_KEYSTORE_BASE64 está incompleto ou truncado; recrie o secret com o base64 completo (3616 caracteres)."
+            exit 1
+          fi
           # keystore.properties fica em android/ (rootProject) e o storeFile
           # é relativo a android/app/, onde está a keystore e o build.gradle.
           cat > android/keystore.properties <<EOF
@@ -80,6 +95,44 @@ jobs:
           keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
           keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
           EOF
+
+      # Validação da assinatura ANTES do Gradle (execução nº 3 falhou só no
+      # fim, em :app:packageRelease, com "KeytoolException: Failed to read
+      # key ... : null", depois de 115 tasks). Cada falha aqui aponta o
+      # secret errado, sem imprimir senhas nem base64 no log (o GitHub
+      # mascara secrets automaticamente, e este passo não os exibe).
+      - name: Validar keystore (alias, senhas e fingerprint)
+        run: |
+          set -e
+          # 1) Senha da keystore + alias. Falha aqui => ANDROID_KEYSTORE_PASSWORD
+          #    errada, ANDROID_KEY_ALIAS errado, ou keystore corrompida/truncada.
+          if ! keytool -list -v -keystore android/app/orbita-release.keystore -storepass "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" -alias "${{ secrets.ANDROID_KEY_ALIAS }}" > /tmp/keytool-list.txt 2>/tmp/keytool-err.txt; then
+            echo "::error::Falha ao ler a keystore: confira ANDROID_KEYSTORE_PASSWORD e ANDROID_KEY_ALIAS. Detalhe do keytool:"
+            cat /tmp/keytool-err.txt
+            exit 1
+          fi
+          # 2) Fingerprint: garante que é a keystore fixa do Órbita e não outra.
+          EXPECTED="0A:07:B6:AB:5B:18:B5:A2:02:9E:95:5E:2F:A2:AD:B1:4D:BD:05:D6:49:18:69:F1:AD:A8:EC:85:BB:81:46:E5"
+          if ! grep -q "$EXPECTED" /tmp/keytool-list.txt; then
+            echo "::error::Fingerprint SHA-256 da keystore não confere com a keystore fixa do Órbita — o secret ANDROID_KEYSTORE_BASE64 contém outra keystore."
+            grep -i "SHA" /tmp/keytool-list.txt || true
+            exit 1
+          fi
+          echo "Keystore OK: alias e fingerprint conferem com a keystore fixa."
+          # 3) Senha da chave: assina um JAR vazio com a chave. Falha aqui =>
+          #    ANDROID_KEY_PASSWORD errada (o keytool -list acima só valida
+          #    a senha da keystore, não a da chave).
+          #    NÃO usar keytool -importkeystore para isto: ao converter para
+          #    PKCS12 ele ignora -srckeypass ("Different store and key
+          #    passwords not supported") e passaria mesmo com a senha errada.
+          echo "dummy" > /tmp/dummy.txt
+          jar cf /tmp/dummy.jar /tmp/dummy.txt
+          if ! jarsigner -keystore android/app/orbita-release.keystore -storepass "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" -keypass "${{ secrets.ANDROID_KEY_PASSWORD }}" -signedjar /tmp/signed.jar /tmp/dummy.jar "${{ secrets.ANDROID_KEY_ALIAS }}" > /tmp/jarsigner.txt 2>&1; then
+            echo "::error::Senha da chave (ANDROID_KEY_PASSWORD) incorreta ou chave ilegível — confira o secret."
+            cat /tmp/jarsigner.txt
+            exit 1
+          fi
+          echo "Senha da chave OK. Assinatura validada antes do Gradle."
 
       - name: Build do APK release (Gradle)
         run: |
