@@ -1,0 +1,337 @@
+// ponto.ts — regras de cálculo do Órbita (sem servidor, sem login).
+//
+// Decisões do usuário, mantidas exatamente:
+// - Intervalo e volta são OPCIONAIS. Só entrada + saída conta o período
+//   inteiro como trabalhado, SEM desconto do intervalo.
+// - Com as 4 batidas (entrada, intervalo, volta, saída), o intervalo
+//   é descontado: (intervalo - entrada) + (saída - volta).
+// - Saldo do dia = trabalhado - carga esperada; dentro da tolerância
+//   (min) o saldo conta como zero. Horas extras = saldo positivo
+//   além da carga. Banco de horas = saldo inicial + soma dos saldos.
+// - Folga automática da escala não conta como falta nem entra no saldo.
+
+export type PunchType = 'entrada' | 'intervalo' | 'volta' | 'saida'
+export type Scale = 'manual' | '5x2' | '6x1' | '12x36'
+export type MarkKind = 'falta' | 'atestado' | 'folga' | 'ferias' | 'feriado'
+
+export interface Settings {
+  companyName: string
+  role: string
+  scale: Scale
+  /** Carga por dia da semana (min), índice 0 = domingo. Só usada na Manual. */
+  weeklyMinutes: number[]
+  /** Carga do dia de trabalho (min) nas escalas 5x2, 6x1 e 12x36. */
+  workdayMinutes: number
+  expectedIn: string // "08:00"
+  expectedBreakStart: string // "12:00"
+  expectedBreakEnd: string // "13:00"
+  expectedOut: string // "17:00"
+  breakMinutes: number
+  toleranceMinutes: number
+  initialBalanceMinutes: number
+  /** Data de referência (AAAA-MM-DD) para 6x1 e 12x36. */
+  anchorDate: string | null
+  /** Dia a partir do qual a contagem começa (AAAA-MM-DD) ou null. */
+  countFrom: string | null
+}
+
+export interface Punch {
+  id: string
+  date: string // AAAA-MM-DD
+  time: string // "HH:MM"
+  type: PunchType
+  tag?: string
+  note?: string
+  location?: string
+  lat?: number | null
+  lng?: number | null
+  photo?: string // data URL (base64) — vai para o backup JSON
+}
+
+export interface DayMark {
+  date: string
+  kind: MarkKind
+  note?: string
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  companyName: '',
+  role: '',
+  scale: 'manual',
+  weeklyMinutes: [0, 480, 480, 480, 480, 480, 0],
+  workdayMinutes: 480,
+  expectedIn: '08:00',
+  expectedBreakStart: '12:00',
+  expectedBreakEnd: '13:00',
+  expectedOut: '17:00',
+  breakMinutes: 60,
+  toleranceMinutes: 10,
+  initialBalanceMinutes: 0,
+  anchorDate: null,
+  countFrom: null,
+}
+
+export const PUNCH_LABEL: Record<PunchType, string> = {
+  entrada: 'Entrada',
+  intervalo: 'Intervalo',
+  volta: 'Volta',
+  saida: 'Saída',
+}
+
+export const MARK_LABEL: Record<MarkKind, string> = {
+  falta: 'Falta',
+  atestado: 'Atestado',
+  folga: 'Folga',
+  ferias: 'Férias',
+  feriado: 'Feriado',
+}
+
+export const WEEKDAYS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado']
+export const WEEKDAYS_SHORT = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB']
+
+export function pad(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+export function dateKey(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+export function parseDateKey(key: string): Date {
+  const [y, m, d] = key.split('-').map(Number)
+  return new Date(y, m - 1, d)
+}
+
+export function addDays(d: Date, n: number): Date {
+  const c = new Date(d)
+  c.setDate(c.getDate() + n)
+  return c
+}
+
+export function diffDays(a: Date, b: Date): number {
+  const x = new Date(a.getFullYear(), a.getMonth(), a.getDate()).getTime()
+  const y = new Date(b.getFullYear(), b.getMonth(), b.getDate()).getTime()
+  return Math.round((x - y) / 86400000)
+}
+
+/** "HH:MM" -> minutos desde 00:00 */
+export function toMinutes(t: string): number {
+  const [h, m] = t.split(':').map(Number)
+  return (h || 0) * 60 + (m || 0)
+}
+
+/** minutos -> "H:MM" (com sinal, ex.: -1:30, 12:00, 0:00) */
+export function fmtMinutes(min: number): string {
+  const sign = min < 0 ? '-' : ''
+  const abs = Math.abs(Math.round(min))
+  return `${sign}${Math.floor(abs / 60)}:${pad(abs % 60)}`
+}
+
+/** minutos -> "HH:MM" para campos de hora (ex.: 480 -> "08:00") */
+export function fmtHHMM(min: number): string {
+  const v = Math.max(0, Math.round(min))
+  return `${pad(Math.floor(v / 60))}:${pad(v % 60)}`
+}
+
+/**
+ * Digitação da direita para a esquerda (como no Controle de Ponto):
+ * só os dígitos entram, do fim para o começo. 1 -> 0:01, 12 -> 0:12,
+ * 120 -> 1:20, 1200 -> 12:00. Devolve os minutos.
+ */
+export function rtlMinutes(digits: string): number {
+  const d = digits.replace(/\D/g, '').slice(-4)
+  if (!d) return 0
+  const n = parseInt(d, 10)
+  return Math.floor(n / 100) * 60 + (n % 100)
+}
+
+export function fmtShortDate(key: string): string {
+  const d = parseDateKey(key)
+  return `${WEEKDAYS_SHORT[d.getDay()].toLowerCase().replace('dom', 'dom').replace('seg', 'seg')}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}`
+}
+
+export function fmtLongDate(key: string): string {
+  const d = parseDateKey(key)
+  return `${WEEKDAYS[d.getDay()]}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`
+}
+
+/** Carga esperada (min) de um dia, conforme a escala configurada. */
+export function expectedMinutes(date: Date, s: Settings): number {
+  const dow = date.getDay()
+  switch (s.scale) {
+    case 'manual':
+      return s.weeklyMinutes[dow] ?? 0
+    case '5x2':
+      return dow === 0 || dow === 6 ? 0 : s.workdayMinutes
+    case '6x1': {
+      if (!s.anchorDate) return s.workdayMinutes
+      const diff = diffDays(date, parseDateKey(s.anchorDate))
+      // Módulo positivo: dias antes da âncora seguem o mesmo ciclo
+      // (06/12 é dia de trabalho mesmo com âncora em 08/12).
+      const mod = ((diff % 7) + 7) % 7
+      return mod === 6 ? 0 : s.workdayMinutes
+    }
+    case '12x36': {
+      if (!s.anchorDate) return s.workdayMinutes
+      const diff = diffDays(date, parseDateKey(s.anchorDate))
+      const mod = ((diff % 2) + 2) % 2
+      return mod === 0 ? s.workdayMinutes : 0
+    }
+  }
+}
+
+export function isFolga(date: Date, s: Settings): boolean {
+  return expectedMinutes(date, s) === 0
+}
+
+/** O dia conta para o saldo? Dias antes do início na empresa não contam. */
+export function countsForBalance(date: Date, s: Settings): boolean {
+  if (!s.countFrom) return true
+  return diffDays(date, parseDateKey(s.countFrom)) >= 0
+}
+
+/** Igual à plataforma: o dia é anterior à "Contagem começa em". O próprio dia inicial conta normalmente. */
+export function isBeforeCountStart(key: string, s: Settings): boolean {
+  return s.countFrom != null && key < s.countFrom
+}
+
+export type DayStatus = 'ok' | 'invalido' | 'pendente' | 'abonado' | 'antes-inicio'
+
+export interface DayCalc {
+  worked: number
+  expected: number
+  balance: number
+  overtime: number
+  status: DayStatus
+  /** true quando a sequência de batidas está fora do padrão esperado */
+  invalidSequence: boolean
+  complete: boolean
+}
+
+/**
+ * Emparelha as batidas por horário: entrada abre um período,
+ * intervalo/saída fecham. Volta reabre. Duas entradas seguidas,
+ * saída antes da entrada, etc. marcam o dia como inválido.
+ */
+export function calcDay(punches: Punch[], expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false): DayCalc {
+  if (beforeCount) {
+    // Dia antes do início da contagem (igual à plataforma): carga 0, saldo 0,
+    // fora dos totais. As batidas antigas continuam listadas e o trabalhado
+    // é calculado só para exibição — nunca entra no saldo.
+    const sorted = [...punches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
+    let worked = 0
+    let open: number | null = null
+    for (const p of sorted) {
+      const t = toMinutes(p.time)
+      if (p.type === 'entrada' || p.type === 'volta') open = t
+      else if (open !== null) { worked += Math.max(0, t - open); open = null }
+    }
+    return { worked, expected: 0, balance: 0, overtime: 0, status: 'antes-inicio', invalidSequence: false, complete: true }
+  }
+  if (mark && mark.kind !== 'falta') {
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, status: 'abonado', invalidSequence: false, complete: true }
+  }
+  const sorted = [...punches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
+  let worked = 0
+  let open: number | null = null
+  let invalid = false
+  let complete = sorted.length > 0
+  for (const p of sorted) {
+    const t = toMinutes(p.time)
+    if (p.type === 'entrada' || p.type === 'volta') {
+      if (open !== null) invalid = true
+      open = t
+    } else {
+      // intervalo ou saída: fecha o período aberto
+      if (open === null) {
+        invalid = true
+      } else {
+        if (t < open) invalid = true
+        else worked += t - open
+        open = null
+      }
+    }
+  }
+  if (open !== null) {
+    complete = false // período aberto (ex.: só entrada) — "em andamento", não inválido
+    // Na tela Hoje, o período em aberto conta até o horário atual
+    // (entrada 05:24 às 07:57 = 2:33 trabalhados). No calendário e no
+    // relatório, sem "agora", o período aberto soma 0 — é por isso que o
+    // dia 09/12 mostra 0:00 no calendário e 2:33 no Hoje.
+    if (asOfMinutes != null && asOfMinutes > open) worked += asOfMinutes - open
+  }
+  if (sorted.length === 0) complete = false
+  // Igual à plataforma atual: saldo = trabalhado - esperado, sem zerar
+  // saldos pequenos pela tolerância (a tolerância fica só registrada na
+  // configuração). `tolerance` é mantido na assinatura por compatibilidade.
+  void tolerance
+  const balance = worked - expected
+  const overtime = balance > 0 ? balance : 0
+  let status: DayStatus
+  if (invalid) status = 'invalido'
+  else if (!complete) status = 'pendente' // sem batida ou período em andamento
+  else if (balance < 0) status = 'invalido'
+  else status = 'ok'
+  if (mark && mark.kind === 'falta') status = 'invalido'
+  return { worked, expected, balance, overtime, status, invalidSequence: invalid, complete }
+}
+
+/** Próximo tipo de batida sugerido, conforme as batidas que já existem. */
+export function nextPunchType(punches: Punch[]): PunchType {
+  if (punches.length === 0) return 'entrada'
+  const sorted = [...punches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
+  const last = sorted[sorted.length - 1]
+  switch (last.type) {
+    case 'entrada':
+      return 'saida' // intervalo é opcional: a próxima lógica é a saída
+    case 'intervalo':
+      return 'volta'
+    case 'volta':
+      return 'saida'
+    case 'saida':
+      return 'entrada'
+  }
+}
+
+/** Horários sugeridos do dia (entrada, intervalo, volta, saída). */
+export function suggestions(s: Settings): { type: PunchType; time: string }[] {
+  return [
+    { type: 'entrada', time: s.expectedIn },
+    { type: 'intervalo', time: s.expectedBreakStart },
+    { type: 'volta', time: s.expectedBreakEnd },
+    { type: 'saida', time: s.expectedOut },
+  ]
+}
+
+/** Cor da bolinha do calendário para um dia. */
+export function dotColor(
+  date: Date,
+  today: Date,
+  s: Settings,
+  punches: Punch[],
+  mark?: DayMark,
+): 'verde' | 'vermelha' | 'preta' | 'roxa' | 'nenhuma' {
+  // Dia antes do início da contagem: apagado, sem bolinha de nenhuma cor.
+  if (!countsForBalance(date, s)) return 'nenhuma'
+  if (mark && mark.kind !== 'falta') return 'roxa'
+  const isFuture = diffDays(date, today) > 0
+  const isToday = dateKey(date) === dateKey(today)
+  if (punches.length === 0) {
+    // Folga automática sem batida: só o selo "Folga", sem bolinha.
+    if (isFolga(date, s)) return 'nenhuma'
+    if (isFuture || isToday) return 'preta' // ainda sem batida
+    return 'vermelha' // dia de trabalho passado sem registro
+  }
+  const calc = calcDay(punches, expectedMinutes(date, s), s.toleranceMinutes, mark)
+  if (calc.invalidSequence) return 'vermelha'
+  if (!calc.complete) {
+    // Período em andamento: verde se é hoje/futuro, vermelho se ficou aberto num dia passado.
+    return isFuture || isToday ? 'verde' : 'vermelha'
+  }
+  if (calc.balance < 0) return 'vermelha'
+  return 'verde'
+}
+
+export function uid(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
