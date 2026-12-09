@@ -136,3 +136,17 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 .photoviewer .pvbuttons .btn { background: #fff; }
 .photoviewer .pvclose { position: absolute; top: 16px; right: 16px; background: #fff; }
 .sectionlabel { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); font-weight: 700; margin: 4px 16px 8px; }
+/* Popup "Anexar foto" (Galeria / Câmera) */
+.sheet { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 40; display: flex; align-items: flex-end; justify-content: center; }
+.sheetcard { background: var(--surface); border-radius: 24px 24px 0 0; padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); width: 100%; max-width: 560px; }
+.sheetcard .btn.block { margin-bottom: 10px; }
+/* Sobre o Órbita — relógio roxo com borda dourada, como no exemplo do Punch In */
+.sobre { padding: 8px 16px 24px; text-align: center; }
+.sobrelogo { width: 120px; height: 120px; border-radius: 50%; background: var(--purple); color: var(--accent); border: 8px solid var(--accent); display: flex; align-items: center; justify-content: center; margin: 24px auto 16px; }
+.sobre h2 { font-size: 26px; margin: 0 0 8px; }
+.sobre h3 { font-size: 15px; margin: 24px 0 8px; }
+.sobre .btn.block { text-align: center; text-decoration: none; color: inherit; display: block; }
+/* Política de privacidade */
+.privacidade { padding: 8px 16px 24px; }
+.privacidade h3 { font-size: 17px; margin: 20px 0 6px; }
+.privacidade p { font-size: 14px; line-height: 1.55; margin: 6px 0; }

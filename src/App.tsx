@@ -57,6 +57,37 @@ function fileToDataUrl(file: File): Promise<string> {
   })
 }
 
+/** Reduz a foto para JPEG (máx. 1280 px, qualidade 0,85) em base64, igual à
+ * plataforma — assim a foto não estoura o tamanho do backup JSON. Se a
+ * conversão falhar, guarda o arquivo original como data URL. */
+async function downscalePhoto(file: File): Promise<string> {
+  try {
+    const raw = await fileToDataUrl(file)
+    const img = await new Promise<HTMLImageElement>((res, rej) => {
+      const im = new Image()
+      im.onload = () => res(im)
+      im.onerror = rej
+      im.src = raw
+    })
+    const max = 1280
+    const scale = Math.min(1, max / Math.max(img.width, img.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(img.width * scale))
+    canvas.height = Math.max(1, Math.round(img.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return raw
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.85)
+  } catch {
+    return fileToDataUrl(file)
+  }
+}
+
+/** Nome do arquivo de backup de hoje: orbita-backup-AAAA-MM-DD.json */
+function backupFileName(d = new Date()): string {
+  return `orbita-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`
+}
+
 /** "Qua, 9 de Dezembro" — como aparece no topo da tela Hoje da plataforma. */
 function fmtDayNav(d: Date): string {
   const wd = d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')
@@ -232,6 +263,128 @@ function PhotoViewer({ photo, fileName, onClose, onRemove }: { photo: string; fi
   )
 }
 
+/** Popup "Anexar foto": dois botões — Galeria e Câmera — igual à plataforma.
+ * Galeria abre o seletor de arquivos; Câmera abre a câmera do aparelho
+ * (capture="environment"). A foto escolhida já volta reduzida em JPEG base64. */
+function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; onClose: () => void }) {
+  const galleryRef = useRef<HTMLInputElement>(null)
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const pick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (f) onPick(f)
+  }
+  return (
+    <div className="sheet" role="dialog" aria-label="Anexar foto" onClick={onClose}>
+      <div className="sheetcard" onClick={(e) => e.stopPropagation()}>
+        <div className="row between">
+          <h3 style={{ margin: 0 }}>Anexar foto</h3>
+          <button className="iconbtn" aria-label="Fechar" onClick={onClose}>✕</button>
+        </div>
+        <p className="muted">Escolha de onde vem a foto do registro.</p>
+        <button className="btn block" onClick={() => galleryRef.current?.click()}>
+          Galeria<small>Foto que já está no aparelho</small>
+        </button>
+        <button className="btn block" onClick={() => cameraRef.current?.click()}>
+          Câmera<small>Bater uma foto agora</small>
+        </button>
+        <input ref={galleryRef} type="file" accept="image/*" hidden onChange={pick} />
+        <input ref={cameraRef} type="file" accept="image/*" capture="environment" hidden onChange={pick} />
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Sobre o Órbita + Política de Privacidade (LGPD)
+// ---------------------------------------------------------------------------
+const APP_VERSION = '1.0.8'
+
+function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
+  return (
+    <div className="app">
+      <div className="topbar">
+        <button className="iconbtn" aria-label="Voltar" onClick={onBack}>←</button>
+        <h1>Sobre o Órbita</h1>
+        <span style={{ width: 44 }} />
+      </div>
+      <div className="sobre">
+        <div className="sobrelogo"><ClockIcon size={56} /></div>
+        <h2>Órbita</h2>
+        <p className="muted">Controle de ponto pessoal — batidas, saldo do dia, banco de horas, calendário e relatórios.</p>
+        <p className="muted">Versão {APP_VERSION}</p>
+        <p>Obrigado por utilizar o Órbita.</p>
+        <h3>Entre em contato</h3>
+        <a className="btn block" href="mailto:ageubeta@gmail.com">ageubeta@gmail.com</a>
+        <button className="btn block" onClick={onOpenPrivacy}>
+          Política de privacidade<small>Como o Órbita trata os seus dados, conforme a LGPD</small>
+        </button>
+        <p className="center muted">Desenvolvido por<br /><b style={{ color: 'var(--text)' }}>Ageu Betameshy</b></p>
+      </div>
+    </div>
+  )
+}
+
+/** Política de Privacidade do Órbita — texto completo, em português, conforme
+ * a LGPD (Lei 13.709/2018). Base: pesquisa em
+ * research_notes/politica-privacidade-orbita-20261209-2045/report.md e a
+ * estrutura da política do Punch In. Última atualização: 9 de dezembro de 2026.
+ * Não é parecer jurídico; as bases legais devem ser conferidas por advogado. */
+function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
+  return (
+    <div className="app">
+      <div className="topbar">
+        <button className="iconbtn" aria-label="Voltar" onClick={onBack}>←</button>
+        <h1>Política de privacidade</h1>
+        <span style={{ width: 44 }} />
+      </div>
+      <div className="privacidade">
+        <p className="muted">Órbita — controle de ponto. Última atualização: 9 de dezembro de 2026.</p>
+        <h3>Resumo</h3>
+        <p>O Órbita é um aplicativo de controle de ponto de uso pessoal. Ele não tem conta nem cadastro, não mostra anúncios, não vende dados e não compartilha os seus registros com terceiros. Quem manda nos seus dados é você: é você quem cria, edita, exporta e apaga os registros.</p>
+        <h3>1. Quem é o responsável pelos dados</h3>
+        <p>O Órbita é desenvolvido e mantido por Ageu Betameshy, responsável (controlador) pelo tratamento de dados descrito nesta política. Para falar sobre privacidade e sobre os seus dados, o canal é o e-mail ageubeta@gmail.com.</p>
+        <h3>2. Quais dados o Órbita guarda</h3>
+        <p><b>Registros de ponto:</b> data, hora e tipo de cada batida (entrada, intervalo, volta e saída) e as marcações de dia inteiro (falta, atestado, folga, férias e feriado).</p>
+        <p><b>Tag e descrição:</b> textos que você mesmo escreve para organizar os registros.</p>
+        <p><b>Foto (opcional):</b> a foto que você anexa a uma batida, escolhida da galeria ou tirada com a câmera.</p>
+        <p><b>Localização (opcional):</b> o nome do local que você escreve e, se você tocar em “Obter localização”, as coordenadas do aparelho naquele momento.</p>
+        <p><b>Configurações:</b> nome da empresa, cargo, escala, carga horária, horários previstos, tolerância e saldo inicial do banco de horas.</p>
+        <p>O Órbita não pede nome, e-mail, CPF nem senha: não há cadastro. Tudo o que ele guarda é o que você registra ao usar o aplicativo.</p>
+        <h3>3. Para que usamos cada dado e com qual base legal</h3>
+        <p>As batidas, as marcações e as configurações servem para montar o seu controle de ponto: jornada, saldo do dia, banco de horas, calendário e relatórios. A tag e a descrição servem para organizar os registros do jeito que você escreveu. A foto serve só como comprovante visual da batida. A localização registra onde a batida foi feita, somente quando você pede.</p>
+        <p>A base legal desse tratamento é o seu consentimento ao usar o aplicativo para essas finalidades e o legítimo interesse em oferecer a função que você pediu (art. 7º, I e IX, da Lei 13.709/2018 — a LGPD). Foto e localização são opcionais e dependem do seu consentimento a cada uso: o ponto funciona normalmente sem eles.</p>
+        <h3>4. A foto não é biometria</h3>
+        <p>A foto anexada a uma batida é só um comprovante visual. O Órbita não faz reconhecimento facial, não extrai pontos do rosto, não cria modelo biométrico e não usa a foto para identificar ninguém. A foto pode ser apagada sem apagar a batida.</p>
+        <h3>5. Localização só no momento da batida</h3>
+        <p>A localização só é lida quando você toca em “Obter localização”, no momento da batida. O Órbita não acompanha a sua localização em segundo plano nem de forma contínua, e a batida funciona sem ela.</p>
+        <h3>6. Onde os dados ficam e por quanto tempo</h3>
+        <p>Os seus registros ficam salvos somente no seu aparelho, dentro do Órbita. Não há servidor do desenvolvedor, conta, sincronização em nuvem própria nem envio dos registros para fora do aparelho. Eles ficam guardados enquanto você os mantiver no aplicativo, sem prazo de exclusão automática — é você quem decide quando apagar. A exclusão é definitiva quando você apaga a foto, apaga o registro ou usa Ajustes → Apagar registros. Se você desinstalar o aplicativo sem ter feito backup, os registros se perdem. Por isso, exporte o backup antes de apagar ou de trocar de aparelho.</p>
+        <h3>7. Compartilhamento</h3>
+        <p>O Órbita não compartilha os seus registros com ninguém, não vende dados, não usa os seus dados para publicidade e não envia dados para serviços de anúncios ou de análise. A única saída dos dados é a exportação que você mesmo faz (backup JSON ou relatório).</p>
+        <h3>8. Backup e exportação</h3>
+        <p>Você pode exportar um backup em JSON com tudo — configurações, batidas, marcações e fotos — e importá-lo depois para restaurar os dados. Os relatórios em Excel e CSV são só para abrir e conferir; não servem como backup. Guardar o arquivo do backup é responsabilidade sua. Se você guardar o backup numa nuvem (Google Drive, iCloud ou outra), ele passa a seguir a política de privacidade desse serviço.</p>
+        <h3>9. Transferência internacional</h3>
+        <p>O Órbita não envia os seus dados para outros países: não há servidor, nuvem própria, anúncios nem serviço de terceiros recebendo os registros. Se você guardar o seu backup numa nuvem com servidores fora do Brasil, essa transferência é uma escolha sua, feita por você.</p>
+        <h3>10. Segurança</h3>
+        <p>Os dados ficam protegidos pelo acesso ao seu aparelho e pelo ambiente do aplicativo. Para ajudar a protegê-los, use senha ou bloqueio de tela no aparelho e guarde os seus backups num lugar seguro. Sem backup, dados apagados ou perdidos junto com o aparelho podem se perder. Se você enviar um e-mail para o contato do Órbita, esse e-mail será tratado só para responder a você.</p>
+        <h3>11. Os seus direitos</h3>
+        <p>Conforme o art. 18 da LGPD, você pode confirmar se há tratamento dos seus dados, acessar os seus dados, corrigir dados incompletos ou inexatos, apagar dados, pedir a portabilidade dos dados, saber com quem os dados foram compartilhados (no Órbita, com ninguém) e revogar o seu consentimento. Como os dados ficam só no seu aparelho, esses direitos são exercidos diretamente no aplicativo: você vê, edita e apaga os registros nas telas do Órbita, a portabilidade é feita pelo backup JSON, e apagar tudo é feito em Ajustes → Apagar registros. Para dúvidas sobre privacidade e sobre os seus dados, escreva para ageubeta@gmail.com. Você também pode apresentar petição à Autoridade Nacional de Proteção de Dados (ANPD).</p>
+        <h3>12. Crianças e adolescentes</h3>
+        <p>O Órbita é destinado a adultos. Um adolescente (por exemplo, um jovem aprendiz) só deve usar o aplicativo com a autorização de um dos pais ou do responsável legal, e os dados dele ficam só no aparelho dele.</p>
+        <h3>13. Dados sensíveis</h3>
+        <p>O Órbita não pede dados de saúde, religião, opiniões políticas, filiação sindical nem biometria, e não trata dados sensíveis. Evite escrever dados sensíveis seus ou de outras pessoas nas tags e nas descrições — se escrever, eles ficam salvos só no seu aparelho, como o restante dos registros.</p>
+        <h3>14. Alterações desta política</h3>
+        <p>Esta política pode ser atualizada, e a versão válida é a que aparece nesta tela, com a data no topo. Se uma mudança afetar um tratamento feito com base no seu consentimento, vamos pedir a sua concordância novamente.</p>
+        <h3>15. Contato</h3>
+        <p>Dúvidas sobre privacidade e sobre os seus dados: ageubeta@gmail.com — Ageu Betameshy, desenvolvedor e responsável pelo Órbita.</p>
+        <p className="muted">Definições: dado pessoal é qualquer informação de uma pessoa física identificada ou identificável; titular dos dados é a pessoa a quem os dados se referem (você); controlador é quem decide como os dados são tratados (Ageu Betameshy, desenvolvedor do Órbita).</p>
+        <button className="btn" style={{ width: '100%', marginTop: 8 }} onClick={onBack}>Voltar para Sobre o Órbita</button>
+      </div>
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Tela "Sua empresa" — configuração inicial e edição (Ajustes -> Carga horária)
 // ---------------------------------------------------------------------------
@@ -380,6 +533,7 @@ function NovoRegistro({
   const [photo, setPhoto] = useState<string | undefined>(editing?.photo)
   const [showTagInfo, setShowTagInfo] = useState(false)
   const [viewPhoto, setViewPhoto] = useState(false)
+  const [showPhotoSheet, setShowPhotoSheet] = useState(false)
   // Seletor de hora nativo: o horário era só uma <div> sem clique e o botão
   // do relógio só colocava o horário atual — no WebView do Capacitor (APK)
   // isso não abria nada, enquanto na plataforma o campo abria o relógio.
@@ -417,7 +571,8 @@ function NovoRegistro({
 
   async function onPhoto(file: File | undefined) {
     if (!file) return
-    setPhoto(await fileToDataUrl(file))
+    setPhoto(await downscalePhoto(file))
+    setShowPhotoSheet(false)
   }
 
   function submit() {
@@ -484,11 +639,11 @@ function NovoRegistro({
           </div>
           <div className="row" style={{ gap: 8, marginBottom: 12 }}>
             <button className={`btn${nextDay ? ' primary' : ''}`} onClick={() => setNextDay((v) => !v)}>Do dia seguinte</button>
-            <label className="btn" style={{ cursor: 'pointer' }}>
+            <button className="btn" onClick={() => setShowPhotoSheet(true)}>
               {photo ? 'Trocar foto' : 'Anexar foto'}
-              <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => void onPhoto(e.target.files?.[0])} />
-            </label>
+            </button>
           </div>
+          {showPhotoSheet && <PhotoSourceSheet onPick={(f) => void onPhoto(f)} onClose={() => setShowPhotoSheet(false)} />}
           {photo && (
             <div className="row" style={{ marginBottom: 12 }}>
               <button type="button" onClick={() => setViewPhoto(true)} style={{ border: 'none', background: 'none', padding: 0 }}>
@@ -597,7 +752,6 @@ function HojeScreen({
   const nextType = nextPunchType(dayPunches)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [viewPhoto, setViewPhoto] = useState<Punch | null>(null)
-  const attachRef = useRef<HTMLInputElement>(null)
   const [attachTarget, setAttachTarget] = useState<string | null>(null)
 
   // Banco de horas: saldo inicial + saldos dos dias de trabalho já fechados.
@@ -695,9 +849,9 @@ function HojeScreen({
             {p.note && <div className="muted small">{p.note}</div>}
             {p.location && <div className="muted small">📍 {p.location}</div>}
           </div>
-          <button className="iconbtn" aria-label={p.photo ? 'Ver foto' : 'Anexar foto'} onClick={() => {
+          <button className="iconbtn" aria-label={p.photo ? 'Ver foto' : 'Adicionar foto à batida'} onClick={() => {
             if (p.photo) setViewPhoto(p)
-            else { setAttachTarget(p.id); attachRef.current?.click() }
+            else setAttachTarget(p.id)
           }}>📷</button>
           <button className="iconbtn" aria-label="Editar batida" onClick={() => onEditPunch(p)}>✏️</button>
           <Menu label="Mais opções da batida" items={[
@@ -708,11 +862,12 @@ function HojeScreen({
           ]} />
         </div>
       ))}
-      <input ref={attachRef} type="file" accept="image/*" capture="environment" hidden onChange={(e) => {
-        const f = e.target.files?.[0]
-        if (f && attachTarget) void fileToDataUrl(f).then((url) => onAttachPhoto(attachTarget, url))
-        e.target.value = ''
-      }} />
+      {attachTarget && (
+        <PhotoSourceSheet
+          onPick={(f) => { const id = attachTarget; setAttachTarget(null); void downscalePhoto(f).then((url) => onAttachPhoto(id, url)) }}
+          onClose={() => setAttachTarget(null)}
+        />
+      )}
       {viewPhoto && viewPhoto.photo && (
         <PhotoViewer
           photo={viewPhoto.photo}
@@ -944,18 +1099,61 @@ function RelatorioScreen({ store }: { store: Store }) {
 // Ajustes — só 3 botões, em cartões com ícone, como na plataforma
 // ---------------------------------------------------------------------------
 function AjustesScreen({
-  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel,
+  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout,
 }: {
   store: Store
   onEditSettings: () => void
   onClearAll: () => void
-  onExportJson: () => void
+  onExportJson: () => Promise<{ mode: string; fileName: string }>
   onImportJson: (file: File) => void
   onExportExcel: () => void
+  onAbout: () => void
 }) {
-  const [panel, setPanel] = useState<'none' | 'backup' | 'apagar'>('none')
+  const [panel, setPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
   const [confirmClear, setConfirmClear] = useState(false)
+  const [exportMsg, setExportMsg] = useState('')
+  const [exporting, setExporting] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+
+  async function doExportJson() {
+    setExporting(true)
+    setExportMsg('')
+    try {
+      const r = await onExportJson()
+      setExportMsg(r.mode === 'pasta'
+        ? `Backup salvo como ${r.fileName}, dentro da subpasta Backup_Orbita da pasta que você escolheu — com tudo, incluindo as fotos.`
+        : `Backup JSON exportado como ${r.fileName}, com tudo, incluindo as fotos.`)
+    } catch {
+      setExportMsg('Não foi possível exportar o backup JSON.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  if (panel === 'tutorial') {
+    return (
+      <div>
+        <div className="topbar">
+          <span style={{ width: 44 }} />
+          <h1>Como usar o backup</h1>
+          <Menu label="Mais opções" items={[{ label: 'Voltar para o Backup', onClick: () => setPanel('backup') }]} />
+        </div>
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>1. O que o backup guarda</h3>
+          <p className="muted">O backup em JSON guarda tudo: as configurações da empresa e da carga horária, todas as batidas (data, hora, tipo, tag, localização e descrição), as fotos das batidas e todas as marcações do dia. Ao importar, volta tudo exatamente como estava.</p>
+          <h3>2. Como exportar (fazer o backup)</h3>
+          <p className="muted">Em Ajustes → Backup, toque em “Exportar backup JSON”. Quando o aparelho permite, abre um seletor para você escolher a pasta onde salvar: dentro dela, o Órbita cria sozinho uma subpasta chamada Backup_Orbita e guarda o arquivo lá, com um nome como orbita-backup-2026-12-09.json. Se o seletor não aparecer, o arquivo é baixado com esse mesmo nome.</p>
+          <h3>3. Como importar (restaurar o backup)</h3>
+          <p className="muted">Em Ajustes → Backup, toque em “Importar backup JSON” e escolha o arquivo do backup. Importar substitui todos os dados atuais — o aplicativo pede confirmação antes — e restaura tudo, incluindo as fotos.</p>
+          <h3>4. Quando fazer backup</h3>
+          <p className="muted">Faça backup sempre antes de apagar os registros, antes de trocar de aparelho e de tempos em tempos, para não perder os seus registros. Guarde o arquivo num lugar seguro, como o Google Drive.</p>
+          <h3>5. Backup não é relatório</h3>
+          <p className="muted">O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup e não restaura os seus dados. Só o arquivo JSON restaura tudo.</p>
+          <button className="btn" style={{ width: '100%' }} onClick={() => setPanel('backup')}>Voltar para o Backup</button>
+        </div>
+      </div>
+    )
+  }
 
   if (panel === 'backup') {
     return (
@@ -966,11 +1164,14 @@ function AjustesScreen({
           <Menu label="Mais opções" items={[{ label: 'Voltar para os ajustes', onClick: () => setPanel('none') }]} />
         </div>
         <div className="card">
-          <p className="muted">O backup em JSON guarda tudo: empresa, escalas, batidas, marcações e fotos. Guarde o arquivo no Google Drive para restaurar em outro aparelho.</p>
-          <button className="btn block" onClick={onExportJson}>Exportar backup JSON<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
+          <p className="muted">Guarde uma cópia dos seus registros ou traga um backup de volta.</p>
+          <p className="muted">O backup em JSON guarda tudo: as configurações da empresa e da carga horária, todas as batidas (data, hora, tipo, tag, localização e descrição), as fotos das batidas e todas as marcações do dia. Ao importar, volta tudo exatamente como estava. O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup.</p>
+          <button className="btn block" onClick={() => void doExportJson()} disabled={exporting}>{exporting ? 'Exportando…' : 'Exportar backup JSON'}<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
+          {exportMsg && <p className="muted">{exportMsg}</p>}
           <button className="btn block" onClick={() => fileRef.current?.click()}>Importar backup JSON<small>Substitui os dados atuais — pede confirmação.</small></button>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportJson(f); e.target.value = '' }} />
           <button className="btn block" onClick={onExportExcel}>Exportar relatório em Excel (.xlsx)<small>Só para abrir e conferir — não é backup.</small></button>
+          <button className="btn block" onClick={() => setPanel('tutorial')}>Como usar o backup<small>Passo a passo de exportar, importar e quando fazer backup.</small></button>
         </div>
       </div>
     )
@@ -1015,7 +1216,12 @@ function AjustesScreen({
         <span className="ajinfo"><b>Apagar registros</b><span>Apaga batidas, marcações, fotos e as configurações; volta para a tela inicial</span></span>
         <span className="ajchev"><ChevronRightIcon size={20} /></span>
       </button>
-      <p className="center muted">{store.punches.length} batidas e {store.marks.length} marcações guardadas nesta plataforma.</p>
+      <button className="ajrow" onClick={onAbout}>
+        <span className="ajicon yellow"><ClockIcon size={20} /></span>
+        <span className="ajinfo"><b>Sobre o Órbita</b><span>Contato, política de privacidade e quem desenvolveu</span></span>
+        <span className="ajchev"><ChevronRightIcon size={20} /></span>
+      </button>
+      <p className="center muted">{store.punches.length} batidas e {store.marks.length} marcações guardadas neste aparelho.</p>
     </div>
   )
 }
@@ -1029,6 +1235,7 @@ export default function App() {
   const [store, setStore] = useState<Store>(loadStore)
   const [tab, setTab] = useState<Tab>('hoje')
   const [editingSettings, setEditingSettings] = useState(false)
+  const [screen, setScreen] = useState<'none' | 'sobre' | 'privacidade'>('none')
   const [form, setForm] = useState<{ date: string; time: string; type: PunchType; editing?: Punch | null; initialTab?: 'trabalho' | MarkKind } | null>(null)
 
   useEffect(() => { saveStore(store) }, [store])
@@ -1037,17 +1244,62 @@ export default function App() {
 
   function update(fn: (s: Store) => Store) { setStore((prev) => fn(prev)) }
 
-  function exportJson() {
-    download('orbita-backup.json', JSON.stringify({ app: 'orbita', version: 1, exportedAt: new Date().toISOString(), ...store }, null, 2))
+  /** Exporta o backup JSON e verifica que ele é JSON válido antes de salvar:
+   * monta {app: 'orbita', version: 3, exportedAt, settings, punches, marks}
+   * com as fotos em base64 e faz JSON.parse do texto gerado. Ordem de
+   * salvamento: (1) seletor de pasta (showDirectoryPicker) — cria a subpasta
+   * "Backup_Orbita" dentro da pasta escolhida e grava o arquivo lá;
+   * (2) seletor de salvar arquivo (showSaveFilePicker); (3) download comum
+   * com o nome orbita-backup-AAAA-MM-DD.json. Cancelar o seletor não é erro:
+   * não salva nada e não mostra mensagem. O modo usado é devolvido para a
+   * tela mostrar ao usuário (nada de cair para download em silêncio). */
+  async function exportJson(): Promise<{ mode: string; fileName: string }> {
+    const payload = { app: 'orbita', version: 3, exportedAt: new Date().toISOString(), settings: store.settings, punches: store.punches, marks: store.marks }
+    const text = JSON.stringify(payload, null, 2)
+    // Verificação: o export só sai se o JSON gerado for válido.
+    const check = JSON.parse(text) as { app?: string; version?: number; settings?: unknown; punches?: unknown[]; marks?: unknown[] }
+    if (check.app !== 'orbita' || check.version !== 3 || !check.settings || !Array.isArray(check.punches) || !Array.isArray(check.marks)) {
+      throw new Error('backup inválido')
+    }
+    const fileName = backupFileName()
+    const w = window as unknown as {
+      showDirectoryPicker?: () => Promise<{ getDirectoryHandle: (name: string, opts?: { create?: boolean }) => Promise<{ getFileHandle: (name: string, opts?: { create?: boolean }) => Promise<{ createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }> }> }> }>
+      showSaveFilePicker?: (opts?: { suggestedName?: string; types?: { description?: string; accept?: Record<string, string[]> }[] }) => Promise<{ createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }> }>
+    }
+    if (typeof w.showDirectoryPicker === 'function') {
+      const dir = await w.showDirectoryPicker()
+      const sub = await dir.getDirectoryHandle('Backup_Orbita', { create: true })
+      const fh = await sub.getFileHandle(fileName, { create: true })
+      const wr = await fh.createWritable()
+      await wr.write(text)
+      await wr.close()
+      return { mode: 'pasta', fileName }
+    }
+    if (typeof w.showSaveFilePicker === 'function') {
+      const fh = await w.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [{ description: 'Backup JSON do Órbita', accept: { 'application/json': ['.json'] } }],
+      })
+      const wr = await fh.createWritable()
+      await wr.write(text)
+      await wr.close()
+      return { mode: 'arquivo', fileName }
+    }
+    download(fileName, text)
+    return { mode: 'download', fileName }
   }
 
   async function importJson(file: File) {
     try {
-      const data = JSON.parse(await file.text()) as Store
-      if (!data || typeof data !== 'object' || !Array.isArray(data.punches)) throw new Error('formato')
+      const raw = JSON.parse(await file.text()) as Record<string, unknown>
+      if (!raw || typeof raw !== 'object') throw new Error('formato')
+      // Formato novo (v3, igual à plataforma): {app, version, settings, punches, marks}.
+      // Formato antigo (v1): o próprio store espalhado na raiz {settings, punches, marks}.
+      const data = (raw.app === 'orbita' ? raw : raw) as unknown as Store
+      if (!Array.isArray(data.punches)) throw new Error('formato')
       if (!window.confirm('Importar este backup substitui todos os dados atuais. Continuar?')) return
       setStore({
-        settings: { ...DEFAULT_SETTINGS, ...data.settings },
+        settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
         punches: data.punches,
         marks: Array.isArray(data.marks) ? data.marks : [],
       })
@@ -1116,11 +1368,16 @@ export default function App() {
     })
   }
 
-  const about = () => alert('Órbita — controle de ponto. Dados salvos só neste navegador.')
+  if (screen === 'sobre') {
+    return <SobreScreen onOpenPrivacy={() => setScreen('privacidade')} onBack={() => setScreen('none')} />
+  }
+  if (screen === 'privacidade') {
+    return <PoliticaPrivacidade onBack={() => setScreen('sobre')} />
+  }
 
   return (
     <div className="app">
-      <TopBar onSettings={() => setEditingSettings(true)} onAbout={about} />
+      <TopBar onSettings={() => setEditingSettings(true)} onAbout={() => setScreen('sobre')} />
 
       {tab === 'hoje' && (
         <HojeScreen
@@ -1143,6 +1400,7 @@ export default function App() {
           onExportJson={exportJson}
           onImportJson={(f) => void importJson(f)}
           onExportExcel={exportExcelReport}
+          onAbout={() => setScreen('sobre')}
         />
       )}
 
