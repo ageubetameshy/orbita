@@ -63,9 +63,9 @@ if (!src.includes('signingConfigs {')) {
 
 // 3. Versão do app (a mesma da keystore fixa, para atualizar por cima do 1.0.7).
 // Regex (não valor fixo): se o android/ for gerado do zero vem 1 / "1.0"; se
-// for um android/ reaproveitado de versão anterior, também sobe para 8 / 1.0.8.
-src = src.replace(/versionCode \d+/, 'versionCode 9');
-src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.9"');
+// for um android/ reaproveitado de versão anterior, também sobe para 10 / 1.0.10.
+src = src.replace(/versionCode \d+/, 'versionCode 10');
+src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.10"');
 
 // 4. Usar a signingConfig release no buildType release.
 if (!src.includes('signingConfig signingConfigs.release')) {
@@ -80,4 +80,4 @@ if (!src.includes('signingConfig signingConfigs.release')) {
 }
 
 writeFileSync(FILE, src);
-console.log('patch-android: android/app/build.gradle atualizado (versionCode 9, versionName 1.0.9, signingConfigs release).');
+console.log('patch-android: android/app/build.gradle atualizado (versionCode 10, versionName 1.0.10, signingConfigs release).');
