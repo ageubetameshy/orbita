@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.17,
-versionCode 17). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.18,
+versionCode 18). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.17 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.18 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,8 +76,45 @@ isso o APK 1.0.17 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.17-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.18-apk**
    (`app-release.apk`).
+
+## Backup no Google Drive (1.0.18)
+
+Em Ajustes → Backup, a seção “Backup na nuvem (Google Drive)” salva o
+backup JSON na pasta oculta appDataFolder do Google Drive da própria
+pessoa que conectou a conta (igual ao WhatsApp: cada um usa o próprio
+Drive). Funciona com qualquer conta Google, sem lista de testes.
+
+Como o login funciona: fluxo OAuth 2.0 com PKCE aberto no navegador do
+sistema (@capacitor/browser + @capacitor/app), nunca dentro do WebView.
+O plugin de login do Google (@codetrix-studio / fork @WMOH-DEV) NÃO
+serve para o Drive: o token que ele devolve no Android tem só os
+escopos "profile email" e as chamadas ao Drive voltam 403. Por isso o
+login é feito pelo fluxo PKCE, que pede o escopo do Drive já na
+autorização. Tokens ficam só em memória — ao fechar o app, é preciso
+conectar de novo; no aparelho só ficam o e-mail e a data do último
+backup.
+
+Cadastro no Google Cloud já feito (2026-12-10) e em produção:
+
+1. Projeto "Orbita" (ID `impactful-veld-517320-a9`), tela de consentimento
+   OAuth em modo de produção (aberta, sem lista de testes — qualquer conta
+   Google entra), Drive API ativada.
+2. Client ID OAuth do tipo **Android** já no código (`src/drive.ts`,
+   `GOOGLE_WEB_CLIENT_ID`):
+   `257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4.apps.googleusercontent.com`.
+   É um identificador público, não um segredo, e a troca do código por
+   token usa PKCE, sem client_secret. Tem que ser o Android (e não o Web):
+   o login volta para o app por esquema personalizado
+   (`com.ageu.punchin:/oauth2redirect`) e o Google só aceita esse retorno
+   para clientes Android/iOS/Desktop — com o Client ID Web o login seria
+   recusado com "redirect_uri_mismatch". O Client ID Web do mesmo projeto
+   é `257791553870-dbrpnu4cuo4vj922eap6fdlvci52sn4q.apps.googleusercontent.com`.
+
+Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
+"app não verificado" no login) é um passo à parte, com a política de
+privacidade pública e um vídeo do fluxo funcionando.
 
 ## Como publicar no GitHub Pages
 
