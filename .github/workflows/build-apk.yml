@@ -9,15 +9,15 @@
 #      ANDROID_KEY_PASSWORD
 #    Os valores ficam SÓ nos secrets do GitHub — nunca no código.
 # 3. Em Actions, rode o workflow "Build APK Órbita" (Run workflow).
-# 4. Baixe o APK em Artifacts (Orbita-1.0.19-apk).
+# 4. Baixe o APK em Artifacts (Orbita-1.0.20-apk).
 #
 # O APK sai assinado com a mesma keystore fixa das versões 1.0.3–1.0.5,
-# pacote com.ageu.punchin, versionCode 19, versionName 1.0.19 — por isso
+# pacote com.ageu.punchin, versionCode 20, versionName 1.0.20 — por isso
 # instala por cima do 1.0.13 sem conflito de pacote.
 #
 # A pasta android/ NÃO é versionada: ela é gerada aqui mesmo pelo
 # `npx cap add android` e corrigida por tools/patch-android.js (versão
-# 1.0.19 + signingConfigs da keystore fixa). Por isso o repositório só
+# 1.0.20 + signingConfigs da keystore fixa). Por isso o repositório só
 # precisa dos arquivos da raiz + src/ + .github/ + tools/ — dá para subir
 # tudo pelo upload web do GitHub, arquivo por arquivo.
 
@@ -167,6 +167,6 @@ jobs:
       - name: Publicar o APK
         uses: actions/upload-artifact@v4
         with:
-          name: Orbita-1.0.19-apk
+          name: Orbita-1.0.20-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
