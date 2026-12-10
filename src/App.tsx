@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx'
 import { Capacitor } from '@capacitor/core'
+import type { PluginListenerHandle } from '@capacitor/core'
+import { App as CapacitorApp } from '@capacitor/app'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import {
@@ -17,6 +19,27 @@ import {
 import type { DayMark, MarkKind, Punch, PunchType, Scale, Settings } from './ponto'
 
 const LS_KEY = 'punch-in-v1'
+
+// ---------------------------------------------------------------------------
+// Botão voltar do Android (sistema). O Capacitor só entrega o evento para
+// UM ouvinte (App.addListener('backButton')), e registrar esse ouvinte
+// desliga o comportamento padrão (sair do app). Por isso há uma pilha de
+// manipuladores: cada tela/popup que pode fechar com o botão voltar
+// (formulário, visualizador de foto, painel de Ajustes, diálogo de sair
+// sem salvar...) registra o seu aqui e devolve true quando tratou o
+// toque; o App percorre a pilha do topo (mais recente) para a base e,
+// se ninguém tratou, aplica a volta padrão dele (voltar de aba/tela ou
+// sair do app quando já está em Hoje sem nada aberto).
+// ---------------------------------------------------------------------------
+type AndroidBackHandler = () => boolean
+const androidBackHandlers: AndroidBackHandler[] = []
+function registerAndroidBackHandler(h: AndroidBackHandler): () => void {
+  androidBackHandlers.push(h)
+  return () => {
+    const i = androidBackHandlers.indexOf(h)
+    if (i >= 0) androidBackHandlers.splice(i, 1)
+  }
+}
 
 interface Store {
   settings: Settings
@@ -271,6 +294,16 @@ function BuildingIcon({ size = 20 }: { size?: number }) {
       <rect x="4" y="3" width="16" height="18" rx="1" />
       <path d="M9 21v-4h6v4" />
       <path d="M8 7h2M14 7h2M8 11h2M14 11h2" />
+    </svg>
+  )
+}
+/** Nuvem (tela de restauração, botão "Restaurar pelo Google Drive"). */
+function CloudIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M17.5 19a4.5 4.5 0 0 0 .4-8.98 6 6 0 0 0-11.7-1.62A4 4 0 0 0 7 16.5" />
+      <path d="M12 12v6" />
+      <path d="m8.5 14.5 3.5-3.5 3.5 3.5" />
     </svg>
   )
 }
@@ -543,7 +576,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.19'
+const APP_VERSION = '1.0.20'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -697,6 +730,17 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
     if (dirty) setShowLeaveConfirm(true)
     else onBack?.()
   }
+
+  // Botão voltar do Android: fecha o diálogo de sair sem salvar, volta da
+  // revisão para o formulário, ou volta como a seta do app (edição em
+  // Ajustes). Na primeira abertura, sem revisão aberta, devolve false para
+  // o App voltar para a etapa anterior das boas-vindas.
+  useEffect(() => registerAndroidBackHandler(() => {
+    if (showLeaveConfirm) { setShowLeaveConfirm(false); return true }
+    if (review) { setReview(null); return true }
+    if (!firstRun) { goBack(); return true }
+    return false
+  }), [showLeaveConfirm, review, firstRun, dirty]) // eslint-disable-line react-hooks/exhaustive-deps
 
   function save() {
     if (!s.companyName.trim()) { setError('Informe o nome da empresa.'); return }
@@ -862,6 +906,209 @@ function ReviewScreen({ settings, onBack, onConfirm }: { settings: Settings; onB
 }
 
 // ---------------------------------------------------------------------------
+// Tela "Restaurar backup" — etapa 2 de 3 da primeira abertura, no lugar do
+// formulário "Sua empresa" (estilo WhatsApp: na primeira abertura o app
+// pergunta se há um backup para restaurar antes de começar do zero). Só
+// aparece quando ainda não há empresa configurada — nunca na edição em
+// Ajustes. Restaurar não pede a confirmação "substitui os dados", porque
+// na primeira abertura não há dados a perder.
+// ---------------------------------------------------------------------------
+export interface RestoredSummary {
+  companyName: string
+  punchCount: number
+  backupDate: string | null
+}
+
+function fmtRestoreDate(iso: string | null): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
+function RestoreScreen({
+  onNew, onRestored, onApplyBackupText,
+}: {
+  /** "Novo cadastro": vai para o formulário "Sua empresa". */
+  onNew: () => void
+  /** Backup restaurado: mostra a tela de confirmação (etapa 3). */
+  onRestored: (summary: RestoredSummary) => void
+  /** Aplica um texto de backup JSON SEM a confirmação de substituição
+   * (primeira abertura não tem dados a perder). */
+  onApplyBackupText: (text: string, opts?: { skipConfirm?: boolean }) => Promise<'applied' | 'cancelled' | 'invalid'>
+}) {
+  const [phase, setPhase] = useState<'choose' | 'loading' | 'failed'>('choose')
+  const [busy, setBusy] = useState<'drive' | 'json' | null>(null)
+  const [failMsg, setFailMsg] = useState('')
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  /** Resumo do backup restaurado, tirado do próprio texto antes de
+   * aplicar: nome da empresa, quantidade de batidas e data do arquivo. */
+  function summaryOf(text: string, backupDate: string | null): RestoredSummary | null {
+    try {
+      const raw = JSON.parse(text) as Record<string, unknown>
+      const data = raw as unknown as Store
+      if (!raw || typeof raw !== 'object' || !Array.isArray(data.punches)) return null
+      const settings = (data.settings || {}) as Settings
+      return {
+        companyName: typeof settings.companyName === 'string' ? settings.companyName : '',
+        punchCount: data.punches.length,
+        backupDate,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  async function restoreFromDrive() {
+    setBusy('drive')
+    setPhase('loading')
+    try {
+      const email = await signInDrive()
+      // Fica conectado: o e-mail guardado faz o Ajustes já abrir com a
+      // conta conectada, sem pedir o login de novo.
+      saveDriveMeta({ email, lastBackupAt: loadDriveMeta().lastBackupAt })
+      const found = await downloadLatestBackupFromDrive()
+      if (!found) {
+        setFailMsg('Nenhum backup encontrado no Google Drive com essa conta.')
+        setPhase('failed')
+        return
+      }
+      const summary = summaryOf(found.text, found.modifiedTime)
+      const result = await onApplyBackupText(found.text, { skipConfirm: true })
+      if (result === 'applied' && summary) onRestored(summary)
+      else {
+        setFailMsg('O backup do Google Drive está inválido. Não foi restaurado.')
+        setPhase('failed')
+      }
+    } catch (e) {
+      // Fechar o seletor de contas sem escolher não é erro: volta para as
+      // opções sem mensagem. O plugin rejeita com "Login cancelado…".
+      const msg = e instanceof Error ? e.message : ''
+      if (/cancelad/i.test(msg)) { setPhase('choose'); return }
+      setFailMsg(msg || 'Não foi possível restaurar o backup do Google Drive.')
+      setPhase('failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  async function restoreFromFile(file: File) {
+    setBusy('json')
+    setPhase('loading')
+    try {
+      const text = await file.text()
+      const summary = summaryOf(text, null)
+      const result = await onApplyBackupText(text, { skipConfirm: true })
+      if (result === 'applied' && summary) onRestored(summary)
+      else {
+        setFailMsg('Não foi possível importar este arquivo. Verifique se é um backup JSON do Órbita.')
+        setPhase('failed')
+      }
+    } catch {
+      setFailMsg('Não foi possível ler este arquivo.')
+      setPhase('failed')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="app">
+      <div className="topbar">
+        <div className="brand">
+          <img className="brandtile" src="./icone-escuro-arredondado.svg" alt="Logotipo Órbita" />
+          <span className="brandname"><b>Órbita</b><small>controle de ponto</small></span>
+        </div>
+        <span style={{ width: 44 }} />
+      </div>
+      <div className="welcome">
+        <div className="steps" aria-label="Etapa 2 de 3">
+          <span className="step done" /><span className="step done" /><span className="step" />
+        </div>
+        {phase === 'loading' && (
+          <>
+            <h2>Restaurando backup…</h2>
+            <p className="muted">{busy === 'drive' ? 'Baixando o backup do Google Drive. Isso pode demorar alguns segundos.' : 'Lendo o arquivo do backup. Isso pode demorar alguns segundos.'}</p>
+          </>
+        )}
+        {phase === 'failed' && (
+          <>
+            <h2>Backup não restaurado</h2>
+            <p className="muted">{failMsg}</p>
+            <div className="welcomecards">
+              <button className="punchbtn blue" onClick={onNew}>Novo cadastro <ChevronRightIcon size={20} /></button>
+              <button className="btn block" style={{ textAlign: 'center' }} onClick={() => setPhase('choose')}>Voltar e tentar outra opção</button>
+            </div>
+          </>
+        )}
+        {phase === 'choose' && (
+          <>
+            <h2>Restaurar um backup?</h2>
+            <p className="muted">Se você já usava o Órbita em outro aparelho, dá para trazer tudo de volta — empresa, batidas, fotos e marcações. Senão, comece um novo cadastro.</p>
+            <div className="welcomecards">
+              <button className="welcomecard" style={{ textAlign: 'left', width: '100%', cursor: 'pointer' }} onClick={onNew}>
+                <PencilIcon size={22} />
+                <div><b>Novo cadastro</b><span>Configurar empresa e escala do zero.</span></div>
+              </button>
+              <button className="welcomecard" style={{ textAlign: 'left', width: '100%', cursor: 'pointer' }} onClick={() => void restoreFromDrive()}>
+                <CloudIcon size={22} />
+                <div><b>Restaurar pelo Google Drive</b><span>Conecta a conta Google e procura o backup na sua pasta do Drive.</span></div>
+              </button>
+              <button className="welcomecard" style={{ textAlign: 'left', width: '100%', cursor: 'pointer' }} onClick={() => fileRef.current?.click()}>
+                <DownloadIcon size={22} />
+                <div><b>Importar backup JSON</b><span>Selecione o backup em seu dispositivo.</span></div>
+              </button>
+              <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void restoreFromFile(f); e.target.value = '' }} />
+            </div>
+            <p className="muted small">Restaurar traz de volta a empresa, as batidas, as fotos e as marcações do backup.</p>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Tela "Backup restaurado" — etapa 3 de 3 quando a restauração na primeira
+// abertura deu certo. Mostra o resumo do backup para confirmar que é o
+// backup certo antes de entrar.
+// ---------------------------------------------------------------------------
+function RestoredScreen({ summary, onDone }: { summary: RestoredSummary; onDone: () => void }) {
+  // Botão voltar do Android na tela de confirmação: avança para o app,
+  // igual ao botão "Começar a usar".
+  useEffect(() => registerAndroidBackHandler(() => { onDone(); return true }), [onDone])
+  return (
+    <div className="app">
+      <div className="topbar">
+        <div className="brand">
+          <img className="brandtile" src="./icone-escuro-arredondado.svg" alt="Logotipo Órbita" />
+          <span className="brandname"><b>Órbita</b><small>controle de ponto</small></span>
+        </div>
+        <span style={{ width: 44 }} />
+      </div>
+      <div className="review">
+        <div className="steps" aria-label="Etapa 3 de 3">
+          <span className="step done" /><span className="step done" /><span className="step done" />
+        </div>
+        <h2>Backup restaurado</h2>
+        <p className="muted">Seu backup voltou completo. Confira se é o backup certo antes de começar a usar.</p>
+        <div className="reviewcard">
+          <span className="reviewcheck"><CheckIcon size={18} /></span>
+          <div>
+            <b>{summary.companyName || 'Sem nome de empresa no backup'}</b>
+            <span>{summary.punchCount} batida(s) restaurada(s)</span>
+            {summary.backupDate && <span>Backup de {fmtRestoreDate(summary.backupDate)}</span>}
+            <span className="reviewbadge">Backup restaurado</span>
+          </div>
+        </div>
+        <button className="punchbtn blue" onClick={onDone}><CheckIcon size={20} /> Começar a usar</button>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Novo registro — formulário de batida / marcação do dia
 // (cores da janela principal; sem anúncio; intervalo e volta opcionais)
 // ---------------------------------------------------------------------------
@@ -894,6 +1141,14 @@ function NovoRegistro({
   const [showTagInfo, setShowTagInfo] = useState(false)
   const [viewPhoto, setViewPhoto] = useState(false)
   const [showPhotoSheet, setShowPhotoSheet] = useState(false)
+  // Botão voltar do Android: fecha o visualizador de foto e a janela de
+  // origem da foto antes de fechar o formulário (o App fecha o formulário
+  // quando este manipulador devolve false).
+  useEffect(() => registerAndroidBackHandler(() => {
+    if (viewPhoto) { setViewPhoto(false); return true }
+    if (showPhotoSheet) { setShowPhotoSheet(false); return true }
+    return false
+  }), [viewPhoto, showPhotoSheet])
   // Seletor de hora nativo: o horário era só uma <div> sem clique e o botão
   // do relógio só colocava o horário atual — no WebView do Capacitor (APK)
   // isso não abria nada, enquanto na plataforma o campo abria o relógio.
@@ -1115,6 +1370,15 @@ function HojeScreen({
   const [viewPhoto, setViewPhoto] = useState<Punch | null>(null)
   const [attachTarget, setAttachTarget] = useState<string | null>(null)
 
+  // Botão voltar do Android: fecha o visualizador de foto e a janela de
+  // origem da foto antes de qualquer outra volta (o App volta de aba/tela
+  // quando este manipulador devolve false).
+  useEffect(() => registerAndroidBackHandler(() => {
+    if (viewPhoto) { setViewPhoto(null); return true }
+    if (attachTarget) { setAttachTarget(null); return true }
+    return false
+  }), [viewPhoto, attachTarget])
+
   // Banco de horas: saldo inicial + saldos dos dias de trabalho já fechados.
   // Dias de folga (carga 0) e períodos ainda em andamento não entram no banco —
   // é por isso que um dia de folga com entrada registrada mostra saldo do dia
@@ -1162,9 +1426,13 @@ function HojeScreen({
       <div className="card center">
         <div className="small" style={{ letterSpacing: '.1em', color: '#0b1c52', fontWeight: 700 }}>AGORA</div>
         <div className="clock">{pad(now.getHours())}:{pad(now.getMinutes())}:{pad(now.getSeconds())}</div>
-        <button className="punchbtn" onClick={() => onOpenForm({ type: nextType, date: viewedKey })}>
-          <FingerprintIcon size={24} /> Bater ponto · {PUNCH_LABEL[nextType]}
-        </button>
+        {/* O botão amarelo só aparece no dia de hoje: ele registra a hora
+            atual. Em outros dias, o registro é manual, pelo botão "+". */}
+        {isToday && (
+          <button className="punchbtn" onClick={() => onOpenForm({ type: nextType, date: viewedKey })}>
+            <FingerprintIcon size={24} /> Bater ponto · {PUNCH_LABEL[nextType]}
+          </button>
+        )}
         {calc.invalidSequence && (
           <p className="warn">Sequência de batidas fora do padrão. Corrija as batidas para o dia voltar a contar.</p>
         )}
@@ -1231,7 +1499,12 @@ function HojeScreen({
           onRemove={() => { onRemovePhoto(viewPhoto.id); setViewPhoto(null) }}
         />
       )}
-      {isToday && !mark && (
+      {/* O "+" aparece na tela de qualquer dia (hoje, passado ou futuro),
+          desde que não haja marcação de dia inteiro: abre o Novo registro
+          já com a data do dia exibido, para o registro manual. Antes só
+          aparecia no dia de hoje — e, vindo do calendário, não havia como
+          registrar uma batida num dia passado. */}
+      {!mark && (
         <button className="fab" aria-label="Bater ponto" onClick={() => onOpenForm({ type: nextType, date: viewedKey })}>+</button>
       )}
     </div>
@@ -1292,7 +1565,7 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
         <h2 style={{ textTransform: 'capitalize', margin: 0 }}>{monthName}</h2>
         <button className="iconbtn" aria-label="Próximo mês" onClick={() => setYm((p) => { const d = new Date(p.y, p.m + 1, 1); return { y: d.getFullYear(), m: d.getMonth() } })}>›</button>
       </div>
-      <p className="center muted small">Deslize para os lados para trocar de mês · toque num dia para abrir</p>
+      <p className="center muted small">Deslize para os lados para trocar de mês · toque num dia para ver as batidas</p>
       <div className="calendar">
         {WEEKDAYS_SHORT.map((w) => <div key={w} className="calhead">{w}</div>)}
         {cells.map((dt, i) => {
@@ -1474,8 +1747,9 @@ function AjustesScreen({
   onBack: () => void
   /** Monta o texto do backup JSON (mesmo do export local). */
   onBuildBackupText: () => Promise<string>
-  /** Valida e aplica um texto de backup JSON, com confirmação. */
-  onApplyBackupText: (text: string) => Promise<'applied' | 'cancelled' | 'invalid'>
+  /** Valida e aplica um texto de backup JSON, com confirmação. Na primeira
+   * abertura a confirmação é pulada (opts.skipConfirm) — não há dados a perder. */
+  onApplyBackupText: (text: string, opts?: { skipConfirm?: boolean }) => Promise<'applied' | 'cancelled' | 'invalid'>
 }) {
   const [panel, setPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
   const [confirmClear, setConfirmClear] = useState(false)
@@ -1490,12 +1764,24 @@ function AjustesScreen({
   const [cloudLastBackup, setCloudLastBackup] = useState<string | null>(() => loadDriveMeta().lastBackupAt)
   const [cloudMsg, setCloudMsg] = useState('')
   const [cloudBusy, setCloudBusy] = useState<'connect' | 'save' | 'restore' | 'disconnect' | null>(null)
+  // Popup "Backup interno": mostra o conteúdo da antiga seção "Backup dos
+  // dados" (exportar/importar JSON) sem ocupar a tela principal do Backup.
+  const [showLocalBackup, setShowLocalBackup] = useState(false)
   // Avisa o App quando um painel abre/fecha: com painel aberto (Backup,
   // Apagar ou tutorial), o App esconde a barra superior global e a navegação
   // inferior, e o painel vira tela sozinha — uma só barra no topo, como
   // Sobre e Configurar carga horária. Sem isso, duas barras sticky se
   // sobrepunham ao rolar e cortavam o botão, como no vídeo do usuário.
   useEffect(() => { onPanelChange?.(panel) }, [panel, onPanelChange])
+
+  // Botão voltar do Android: fecha o popup "Backup interno" e depois volta
+  // do painel aberto para a lista de Ajustes (o App volta para Hoje quando
+  // este manipulador devolve false, com painel 'none').
+  useEffect(() => registerAndroidBackHandler(() => {
+    if (showLocalBackup) { setShowLocalBackup(false); return true }
+    if (panel !== 'none') { setPanel('none'); return true }
+    return false
+  }), [showLocalBackup, panel])
 
   async function doExportJson() {
     setExporting(true)
@@ -1517,9 +1803,13 @@ function AjustesScreen({
     }
   }
 
-  /** Data/hora do último backup na nuvem, no formato do aparelho. */
+  /** Data/hora do último backup na nuvem, no formato do aparelho. Se a
+   * data vier inválida (o Drive não devolveu modifiedTime), mostra a
+   * hora atual em vez de "Invalid Date". */
   function fmtCloudDate(iso: string): string {
-    return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    const d = new Date(iso)
+    const ok = !Number.isNaN(d.getTime()) ? d : new Date()
+    return ok.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
   }
 
   function cloudErrorMessage(e: unknown): string {
@@ -1551,9 +1841,10 @@ function AjustesScreen({
       }
       const text = await onBuildBackupText()
       const r = await uploadBackupToDrive(cloudBackupFileName(), text)
-      setCloudLastBackup(r.modifiedTime)
+      const savedAt = r.modifiedTime || new Date().toISOString()
+      setCloudLastBackup(savedAt)
       const meta = loadDriveMeta()
-      saveDriveMeta({ ...meta, lastBackupAt: r.modifiedTime })
+      saveDriveMeta({ ...meta, lastBackupAt: savedAt })
       setCloudMsg(`Backup salvo no Google Drive em ${fmtCloudDate(r.modifiedTime)}.`)
     } catch (e) {
       setCloudMsg(cloudErrorMessage(e))
@@ -1608,9 +1899,9 @@ function AjustesScreen({
           <h3 style={{ marginTop: 0 }}>1. O que o backup guarda</h3>
           <p className="muted">O backup em JSON guarda tudo: as configurações da empresa e da carga horária, todas as batidas (data, hora, tipo, tag, localização e descrição), as fotos das batidas e todas as marcações do dia. Ao importar, volta tudo exatamente como estava.</p>
           <h3>2. Como exportar (fazer o backup)</h3>
-          <p className="muted">Em Ajustes → Backup, toque em “Exportar backup JSON”. No aplicativo, o backup é salvo na pasta Documentos/Backup_Orbita do aparelho, com um nome como orbita-backup-2026-12-09.json, e abre a opção de compartilhar para você guardar ou enviar o arquivo. No navegador, abre um seletor para você escolher a pasta onde salvar: dentro dela, o Órbita cria sozinho uma subpasta chamada Backup_Orbita e guarda o arquivo lá. Se o seletor não aparecer, o arquivo é baixado com esse mesmo nome.</p>
+          <p className="muted">Em Ajustes → Backup, toque em “Backup interno” e depois em “Exportar backup JSON”. No aplicativo, o backup é salvo na pasta Documentos/Backup_Orbita do aparelho, com um nome como orbita-backup-2026-12-09.json, e abre a opção de compartilhar para você guardar ou enviar o arquivo. No navegador, abre um seletor para você escolher a pasta onde salvar: dentro dela, o Órbita cria sozinho uma subpasta chamada Backup_Orbita e guarda o arquivo lá. Se o seletor não aparecer, o arquivo é baixado com esse mesmo nome.</p>
           <h3>3. Como importar (restaurar o backup)</h3>
-          <p className="muted">Em Ajustes → Backup, toque em “Importar backup JSON” e escolha o arquivo do backup. Importar substitui todos os dados atuais — o aplicativo pede confirmação antes — e restaura tudo, incluindo as fotos.</p>
+          <p className="muted">Em Ajustes → Backup, toque em “Backup interno” e depois em “Importar backup JSON” e escolha o arquivo do backup. Importar substitui todos os dados atuais — o aplicativo pede confirmação antes — e restaura tudo, incluindo as fotos.</p>
           <h3>4. Quando fazer backup</h3>
           <p className="muted">Faça backup sempre antes de apagar os registros, antes de trocar de aparelho e de tempos em tempos, para não perder os seus registros. Guarde o arquivo num lugar seguro, como o Google Drive.</p>
           <h3>5. Backup não é relatório</h3>
@@ -1641,21 +1932,6 @@ function AjustesScreen({
         <div className="card">
           <button className="btn block" onClick={() => setPanel('tutorial')}>Como usar o backup<small>Passo a passo de exportar, importar e quando fazer backup.</small></button>
         </div>
-        <p className="sectionlabel">Backup dos dados</p>
-        <div className="card">
-          <p className="muted">Guarde uma cópia dos seus registros ou traga um backup de volta. O backup em JSON guarda tudo:</p>
-          <ul className="muted" style={{ marginTop: 0, paddingLeft: 20 }}>
-            <li>Configurações da empresa e da carga horária</li>
-            <li>Todas as batidas (data, hora, tipo, tag, localização e descrição)</li>
-            <li>As fotos das batidas</li>
-            <li>Todas as marcações do dia</li>
-          </ul>
-          <p className="muted">Ao importar, volta tudo exatamente como estava.</p>
-          <button className="btn purple block" onClick={() => void doExportJson()} disabled={exporting}>{exporting ? 'Exportando…' : 'Exportar backup JSON'}<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
-          {exportMsg && <p className="muted">{exportMsg}</p>}
-          <button className="btn block" onClick={() => fileRef.current?.click()}>Importar backup JSON<small>Substitui os dados atuais — pede confirmação.</small></button>
-          <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportJson(f); e.target.value = '' }} />
-        </div>
         <p className="sectionlabel">Backup na nuvem (Google Drive)</p>
         <div className="card">
           <p className="muted">Salve o backup na pasta reservada ao Órbita no seu Google Drive e restaure em outro aparelho com a sua conta. Cada pessoa usa o próprio Drive — o backup é seu, não do desenvolvedor.</p>
@@ -1676,11 +1952,35 @@ function AjustesScreen({
             </>
           )}
         </div>
+        <p className="sectionlabel">Backup interno</p>
+        <div className="card">
+          <button className="btn block" onClick={() => setShowLocalBackup(true)}>Backup interno<small>Salvar e restaurar o backup no aparelho.</small></button>
+        </div>
         <p className="sectionlabel">Relatório</p>
         <div className="card">
           <p className="muted">O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup e não restaura os seus dados.</p>
           <button className="btn block" onClick={onExportExcel}>Exportar relatório em Excel (.xlsx)<small>Só para abrir e conferir — não é backup.</small></button>
         </div>
+        {showLocalBackup && (
+          <div className="sheet" role="dialog" aria-label="Backup interno" onClick={() => setShowLocalBackup(false)}>
+            <div className="sheetcard" onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ margin: '0 0 8px' }}>Backup interno</h3>
+              <p className="muted">Guarde uma cópia dos seus registros ou traga um backup de volta. O backup em JSON guarda tudo:</p>
+              <ul className="muted" style={{ marginTop: 0, paddingLeft: 20 }}>
+                <li>Configurações da empresa e da carga horária</li>
+                <li>Todas as batidas (data, hora, tipo, tag, localização e descrição)</li>
+                <li>As fotos das batidas</li>
+                <li>Todas as marcações do dia</li>
+              </ul>
+              <p className="muted">Ao importar, volta tudo exatamente como estava.</p>
+              <button className="btn purple block" onClick={() => void doExportJson()} disabled={exporting}>{exporting ? 'Exportando…' : 'Exportar backup JSON'}<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
+              {exportMsg && <p className="muted">{exportMsg}</p>}
+              <button className="btn block" onClick={() => fileRef.current?.click()}>Importar backup JSON<small>Substitui os dados atuais — pede confirmação.</small></button>
+              <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportJson(f); e.target.value = '' }} />
+              <button className="btn" style={{ width: '100%', marginTop: 4 }} onClick={() => setShowLocalBackup(false)}>Fechar</button>
+            </div>
+          </div>
+        )}
       </div>
     )
   }
@@ -1694,8 +1994,10 @@ function AjustesScreen({
           <span style={{ width: 44 }} />
         </div>
         <div className="card">
-          <p>Apaga <b>tudo</b>: batidas, marcações e fotos <b>e também a configuração da empresa e da carga horária</b> (nome, cargo, escala, carga, horários previstos, tolerância, saldo inicial e “Contagem começa em”). Depois de apagar, o app volta para a tela inicial de configuração “Sua empresa”, como na primeira abertura. Faça um backup JSON antes, se quiser guardar.</p>
+          <p><b>Apagar zera o aplicativo e não tem volta.</b> Apaga <b>tudo</b>: batidas, marcações e fotos <b>e também a configuração da empresa e da carga horária</b> (nome, cargo, escala, carga, horários previstos, tolerância, saldo inicial e “Contagem começa em”). Depois de apagar, o app volta para a tela inicial de configuração, como na primeira abertura.</p>
+          <p className="warn"><b>Faça um backup antes de apagar, pois os dados apagados não podem ser recuperados.</b> Dá para fazer backup em JSON no aparelho ou no Google Drive.</p>
           <p className="muted">{store.punches.length} batida(s) · {store.marks.length} marcação(ões) guardadas.</p>
+          <button className="btn primary block" onClick={() => setPanel('backup')}>Fazer backup<small>Abre a tela de Backup (JSON no aparelho ou Google Drive).</small></button>
           <button className="btn danger block" onClick={() => {
             if (confirmClear) { onClearAll(); setConfirmClear(false) }
             else setConfirmClear(true)
@@ -1755,6 +2057,14 @@ export default function App() {
    * formulário "Sua empresa". Depois de "Começar configuração" não volta a
    * aparecer; editar a empresa em Ajustes abre o formulário direto. */
   const [showWelcome, setShowWelcome] = useState(true)
+  /** Primeira abertura: depois das boas-vindas vem a tela de restauração
+   * ("Restaurar um backup?") antes do formulário "Sua empresa". Depois de
+   * "Apagar registros" ela aparece de novo (o onClearAll reseta este
+   * estado); editar a empresa em Ajustes nunca passa por ela. */
+  const [showRestore, setShowRestore] = useState(true)
+  /** Resumo do backup restaurado na primeira abertura: enquanto não for
+   * null, mostra a tela "Backup restaurado" (etapa 3) em vez do app. */
+  const [restoredSummary, setRestoredSummary] = useState<RestoredSummary | null>(null)
   const [screen, setScreen] = useState<'none' | 'sobre' | 'privacidade'>('none')
   const [form, setForm] = useState<{ date: string; time: string; type: PunchType; editing?: Punch | null; initialTab?: 'trabalho' | MarkKind } | null>(null)
   /** Dia que a tela Hoje está mostrando (null = hoje). Guardado aqui, no App,
@@ -1762,6 +2072,41 @@ export default function App() {
    * uma batida ou marcação num dia selecionado, a tela volta naquele dia. */
   const [viewedDay, setViewedDay] = useState<string | null>(null)
   useEffect(() => { saveStore(store) }, [store])
+
+  // Botão voltar do Android (sistema): um único ouvinte, registrado uma
+  // vez, que percorre a pilha de manipuladores (telas e popups) e, se
+  // ninguém tratou o toque, aplica a volta padrão do App. O ref guarda
+  // sempre a versão mais recente, para o ouvinte não enxergar estado
+  // velho. Sem ouvinte, o Android sairia do app em qualquer tela.
+  const androidBackRef = useRef<() => void>(() => {})
+  androidBackRef.current = () => {
+    for (let i = androidBackHandlers.length - 1; i >= 0; i--) {
+      if (androidBackHandlers[i]()) return
+    }
+    // Nenhuma tela/popup tratou: volta padrão do App.
+    if (form) { setForm(null); return }
+    if (screen === 'privacidade') { setScreen('sobre'); return }
+    if (screen === 'sobre') { setScreen('none'); return }
+    if (editingSettings) { setEditingSettings(false); return }
+    if (!configured) {
+      // Primeira abertura: volta uma etapa (empresa → restaurar →
+      // boas-vindas); nas boas-vindas, sai do app.
+      if (!showWelcome && !showRestore) { setShowRestore(true); return }
+      if (!showWelcome && showRestore) { setShowWelcome(true); return }
+      void CapacitorApp.exitApp()
+      return
+    }
+    if (tab === 'ajustes' || tab === 'calendario' || tab === 'relatorio') { setTab('hoje'); return }
+    // Já em Hoje, sem nada aberto: comportamento padrão — sair do app.
+    void CapacitorApp.exitApp()
+  }
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let handle: PluginListenerHandle | undefined
+    let cancelled = false
+    void CapacitorApp.addListener('backButton', () => { androidBackRef.current() }).then((h) => { if (!cancelled) handle = h })
+    return () => { cancelled = true; handle?.remove() }
+  }, [])
 
   const configured = store.settings.companyName.trim() !== ''
 
@@ -1804,8 +2149,9 @@ export default function App() {
    * atuais por ele. Usado pelo import local e pela restauração do Google
    * Drive — a confirmação é a mesma nos dois. Devolve 'applied' quando
    * aplicou, 'cancelled' quando o usuário desistiu na confirmação e
-   * 'invalid' quando o texto não é um backup do Órbita. */
-  async function applyBackupJsonText(text: string): Promise<'applied' | 'cancelled' | 'invalid'> {
+   * 'invalid' quando o texto não é um backup do Órbita. Na primeira
+   * abertura (skipConfirm), não há confirmação: não há dados a perder. */
+  async function applyBackupJsonText(text: string, opts?: { skipConfirm?: boolean }): Promise<'applied' | 'cancelled' | 'invalid'> {
     try {
       const raw = JSON.parse(text) as Record<string, unknown>
       if (!raw || typeof raw !== 'object') return 'invalid'
@@ -1813,7 +2159,7 @@ export default function App() {
       // Formato antigo (v1): o próprio store espalhado na raiz {settings, punches, marks}.
       const data = raw as unknown as Store
       if (!Array.isArray(data.punches)) return 'invalid'
-      if (!window.confirm('Importar este backup substitui todos os dados atuais. Continuar?')) return 'cancelled'
+      if (!opts?.skipConfirm && !window.confirm('Importar este backup substitui todos os dados atuais. Continuar?')) return 'cancelled'
       setStore({
         settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
         punches: data.punches,
@@ -1844,9 +2190,26 @@ export default function App() {
     XLSX.writeFile(wb, 'orbita-relatorio.xlsx')
   }
 
+  // Backup restaurado na primeira abertura (etapa 3): o backup já foi
+  // aplicado e o app está configurado, mas a confirmação aparece antes
+  // de entrar em Hoje. Vem antes do bloco da primeira abertura para
+  // aparecer mesmo que o backup não traga nome de empresa.
+  if (restoredSummary) {
+    return <RestoredScreen summary={restoredSummary} onDone={() => setRestoredSummary(null)} />
+  }
+
   if (!configured || editingSettings) {
     if (!configured && showWelcome) {
       return <WelcomeScreen onStart={() => setShowWelcome(false)} />
+    }
+    if (!configured && showRestore) {
+      return (
+        <RestoreScreen
+          onNew={() => setShowRestore(false)}
+          onRestored={(s) => setRestoredSummary(s)}
+          onApplyBackupText={applyBackupJsonText}
+        />
+      )
     }
     return (
       <EmpresaScreen
@@ -1929,13 +2292,13 @@ export default function App() {
           onAttachPhoto={(id, photo) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo } : p)) }))}
         />
       )}
-      {tab === 'calendario' && <CalendarioScreen store={store} onOpenDay={(date) => { setForm({ date, time: '08:00', type: 'entrada' }) }} />}
+      {tab === 'calendario' && <CalendarioScreen store={store} onOpenDay={(date) => { setViewedDay(date); setTab('hoje') }} />}
       {tab === 'relatorio' && <RelatorioScreen store={store} />}
       {tab === 'ajustes' && (
         <AjustesScreen
           store={store}
           onEditSettings={() => setEditingSettings(true)}
-          onClearAll={() => { update(() => ({ settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] })); setEditingSettings(false); setTab('hoje') }}
+          onClearAll={() => { update(() => ({ settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] })); setEditingSettings(false); setTab('hoje'); setShowRestore(true); setRestoredSummary(null) }}
           onExportJson={exportJson}
           onImportJson={(f) => void importJson(f)}
           onExportExcel={exportExcelReport}

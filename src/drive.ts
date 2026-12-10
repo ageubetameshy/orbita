@@ -210,7 +210,10 @@ async function listCloudBackups(): Promise<CloudBackupFile[]> {
 export async function uploadBackupToDrive(fileName: string, text: string): Promise<{ fileName: string; modifiedTime: string }> {
   const existing = (await listCloudBackups()).find((f) => f.name === fileName)
   if (existing) {
-    const res = await driveFetch(`/upload/drive/v3/files/${existing.id}?uploadType=media`, {
+    // O upload de mídia do Drive só devolve modifiedTime quando pedido
+    // em fields — sem isso, modifiedTime vinha undefined e a tela
+    // mostrava "Invalid Date" (10/12/2026).
+    const res = await driveFetch(`/upload/drive/v3/files/${existing.id}?uploadType=media&fields=modifiedTime`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: text,
@@ -224,7 +227,7 @@ export async function uploadBackupToDrive(fileName: string, text: string): Promi
     body: JSON.stringify({ name: fileName, mimeType: 'application/json', parents: ['appDataFolder'] }),
   })
   const created = (await createdRes.json()) as { id: string }
-  const uploadedRes = await driveFetch(`/upload/drive/v3/files/${created.id}?uploadType=media`, {
+  const uploadedRes = await driveFetch(`/upload/drive/v3/files/${created.id}?uploadType=media&fields=modifiedTime`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: text,
