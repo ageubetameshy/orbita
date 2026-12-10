@@ -1,6 +1,10 @@
 /* Tema igual ao da plataforma Órbita atual (levantado da plataforma):
-   fundo #f4f4f2, âmbar #ffc107, roxo #50409a, verde #15803d,
-   vermelho #dc2626, fonte Archivo. */
+   fundo #f4f4f2, âmbar #ffc107, azul vivo da logo #0B5ED7 nos botões e
+   destaques (o azul-marinho #0b1c52 é a cor dos textos/rótulos e dos
+   traços do menu; o #04122E só existe no gradiente do tile da
+   logo — nunca em botões nem em textos), verde #15803d, vermelho #dc2626, fonte Archivo.
+   O roxo #50409a só permanece nas marcações DENTRO do calendário
+   (bolinhas/selos de atestado, folga, férias e feriado) — ver --purple-soft. */
 :root {
   --bg: #f4f4f2;
   --surface: #ffffff;
@@ -11,10 +15,10 @@
   --accent: #ffc107;
   --accent-strong: #e6ad00;
   --on-accent: #1c1a17;
-  --purple: #50409a;
-  --purple-soft: #50409a;
+  --purple: #0B5ED7; /* azul da logo — botões e destaques FORA do calendário */
+  --purple-soft: #50409a; /* roxo SÓ do calendário (dia abonado hoje) — não trocar */
   --on-purple: #ffffff;
-  --gold: #7a5b00;
+  --gold: #0b1c52; /* era dourado #7a5b00 — agora azul-marinho #0b1c52 */
   --green: #15803d;
   --red: #dc2626;
   --neg: #dc2626;
@@ -84,7 +88,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .punchrow .iconbtn { width: 40px; height: 40px; font-size: 18px; }
 .nav { position: fixed; left: 50%; transform: translateX(-50%); bottom: 0; width: 100%; max-width: 560px; display: flex; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 4px calc(8px + env(safe-area-inset-bottom)); z-index: 10; }
 .nav button { flex: 1; background: none; border: none; font-size: 12px; color: #6d6d72; padding: 6px 0; }
-.nav button.active { color: #7a5b00; font-weight: 800; }
+.nav button.active { color: var(--gold); font-weight: 800; }
 .nav button .ic { font-size: 22px; display: block; }
 .nav button .ic svg { display: block; margin: 0 auto; }
 .field { margin-bottom: 14px; }
@@ -96,7 +100,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .pill.active { background: var(--accent); border-color: var(--accent); }
 .timectrl { display: flex; align-items: center; gap: 8px; justify-content: center; }
 .timectrl .timebox { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px; padding: 8px 18px; background: var(--surface); }
-.timectrl .timebox span { font-size: 30px; font-weight: 800; color: #8a6d00; }
+.timectrl .timebox span { font-size: 30px; font-weight: 800; color: #0b1c52; } /* era dourado #8a6d00 */
 /* O timebox agora é um <button> clicável (abre o seletor de hora): sem isso,
    a regra geral abaixo o espremia num círculo de 44px. */
 .timectrl button.timebox { width: auto; height: auto; border-radius: 999px; padding: 8px 18px; cursor: pointer; }
@@ -122,6 +126,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .menu { position: relative; }
 .menu .pop { position: absolute; right: 0; top: 46px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.15); min-width: 200px; z-index: 20; overflow: hidden; }
 .menu .pop button { display: block; width: 100%; text-align: left; background: none; border: none; padding: 12px 14px; }
+.menu .pop button svg { vertical-align: -4px; margin-right: 8px; }
 .menu .pop button:hover { background: var(--surface-muted); }
 table.report { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.report th, table.report td { border-bottom: 1px solid var(--border); padding: 8px 4px; text-align: left; }
@@ -134,7 +139,7 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 .ajrow { display: flex; align-items: center; gap: 12px; width: 100%; background: #ffffff; border: 1px solid #dddcd6; border-radius: 24px; padding: 16px; margin: 0 16px 12px; width: calc(100% - 32px); text-align: left; }
 .ajrow .ajicon { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; }
 .ajrow .ajicon.yellow { background: #ffc107; color: #1b1b1e; }
-.ajrow .ajicon.purple { background: #50409a; color: #ffffff; }
+.ajrow .ajicon.purple { background: #0B5ED7; color: #ffffff; } /* era roxo #50409a — agora azul da logo */
 .ajrow .ajicon.gray { background: #ececea; color: #dc2626; }
 .ajrow .ajinfo { flex: 1; min-width: 0; }
 .ajrow .ajinfo b { font-size: 17px; display: block; color: #1b1b1e; }
@@ -156,9 +161,20 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 .sheet.center { align-items: center; }
 .sheet.center .sheetcard { border-radius: 24px; padding-bottom: 20px; }
 .sheetcard .btn.block { margin-bottom: 10px; }
-/* Sobre o Órbita — relógio roxo com borda dourada, como no exemplo do Punch In */
+/* Sobre o Órbita — marca grande solta, sem caixa nem borda ao redor.
+   Tamanho reduzido (160px) para o logo aparecer inteiro, sem cortar em cima. */
 .sobre { padding: 8px 16px 24px; text-align: center; }
-.sobrelogo { width: 120px; height: 120px; border-radius: 50%; background: var(--purple); color: var(--accent); border: 8px solid var(--accent); display: flex; align-items: center; justify-content: center; margin: 24px auto 16px; }
+/* Marca do Órbita: topo usa o tile escuro arredondado aprovado; no Sobre a
+ * marca grande fica solta, sem caixa nem borda ao redor. */
+.brand { display: flex; align-items: center; gap: 10px; }
+.brandtile { width: 40px; height: 40px; border-radius: 10px; display: block; }
+.brandname { display: flex; flex-direction: column; line-height: 1.1; }
+.brandname b { font-size: 19px; color: #0B5ED7; }
+.brandname small { font-size: 12px; color: var(--dim); }
+/* Botão hambúrguer do topo: sem círculo, sem fundo, sem degradê — só os
+ * 3 traços, na cor azul-marinho sólida #0b1c52 (era #04122E). Os demais .iconbtn não mudam. */
+.topbar .menu .menubtn { background: transparent; border: none; border-radius: 0; box-shadow: none; color: #0b1c52; } /* era #04122E */
+.sobrelogo-img { width: 160px; max-width: 56%; height: auto; display: block; margin: 16px auto 8px; }
 .sobre h2 { font-size: 26px; margin: 0 0 8px; }
 .sobre h3 { font-size: 15px; margin: 24px 0 8px; }
 .sobre .btn.block { text-align: center; text-decoration: none; color: inherit; display: block; }

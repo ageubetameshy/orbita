@@ -439,21 +439,28 @@ function Menu({ label, items }: { label: string; items: { label: string; onClick
 /** Barra superior: só o menu hambúrguer à esquerda (ícone de linha) e o título.
  * O segundo botão ⋯ da direita foi removido: ele duplicava o menu e, nas telas
  * internas, aparecia um segundo ⋯ cortado por baixo do cabeçalho. */
-function TopBar({ onSettings, onAbout }: { onSettings: () => void; onAbout: () => void }) {
+/** Barra superior: à esquerda, o tile escuro arredondado aprovado (marca
+ * branca sobre gradiente azul-marinho) + "Órbita"; à direita, o menu
+ * hambúrguer com o mesmo dropdown (Configurar carga horária / Sobre o
+ * Órbita), abrindo alinhado à direita. */
+function TopBar({ onSettings, onAbout, onAjustes }: { onSettings: () => void; onAbout: () => void; onAjustes: () => void }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="topbar">
+      <div className="brand">
+        <img className="brandtile" src="./icone-escuro-arredondado.svg" alt="Logotipo Órbita" />
+        <span className="brandname"><b>Órbita</b><small>controle de ponto</small></span>
+      </div>
       <div className="menu">
-        <button className="iconbtn" aria-label="Menu" onClick={() => setOpen((o) => !o)}><MenuIcon size={22} /></button>
+        <button className="iconbtn menubtn" aria-label="Menu" onClick={() => setOpen((o) => !o)}><MenuIcon size={22} /></button>
         {open && (
-          <div className="pop" style={{ left: 0, right: 'auto' }}>
+          <div className="pop">
+            <button onClick={() => { setOpen(false); onAjustes() }}><SlidersHorizontalIcon size={18} />Ajustes</button>
             <button onClick={() => { setOpen(false); onSettings() }}>Configurar carga horária</button>
             <button onClick={() => { setOpen(false); onAbout() }}>Sobre o Órbita</button>
           </div>
         )}
       </div>
-      <h1>Órbita</h1>
-      <span style={{ width: 44 }} />
     </div>
   )
 }
@@ -514,7 +521,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.12'
+const APP_VERSION = '1.0.13'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -525,7 +532,7 @@ function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onB
         <span style={{ width: 44 }} />
       </div>
       <div className="sobre">
-        <div className="sobrelogo"><ClockIcon size={56} /></div>
+        <img className="sobrelogo-img" src="./logo-orbita.svg" alt="Logotipo Órbita" />
         <h2>Órbita</h2>
         <p className="muted">Controle de ponto pessoal — batidas, saldo do dia, banco de horas, calendário e relatórios.</p>
         <p className="muted">Versão {APP_VERSION}</p>
@@ -535,7 +542,7 @@ function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onB
         <button className="btn block" onClick={onOpenPrivacy}>
           Política de privacidade<small>Como o Órbita trata os seus dados, conforme a LGPD</small>
         </button>
-        <p className="center muted">Desenvolvido por<br /><b style={{ color: 'var(--text)' }}>Ageu Betameshy</b></p>
+        <p className="center muted">Desenvolvido por<br /><b style={{ color: '#0b1c52' }}>Ageu Betameshy</b></p>
       </div>
     </div>
   )
@@ -612,11 +619,12 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   const week = [...s.weeklyMinutes]
   const setWeek = (i: number, min: number) => { week[i] = min; set('weeklyMinutes', week) }
 
+  // Aviso "voltar sem salvar" só quando houve alteração não salva:
+  // entrar e voltar sem alterar nada volta direto, sem a caixa.
+  const dirty = JSON.stringify(s) !== JSON.stringify(settings)
   function goBack() {
-    // Pedido do usuário: ao clicar em voltar, mostrar SEMPRE o aviso
-    // "Tem certeza que deseja voltar sem salvar?", mesmo sem ter editado
-    // nada. (Na primeira abertura não há botão de voltar.)
-    setShowLeaveConfirm(true)
+    if (dirty) setShowLeaveConfirm(true)
+    else onBack?.()
   }
 
   function save() {
@@ -1035,7 +1043,7 @@ function HojeScreen({
         <button className="iconbtn" aria-label="Próximo dia" onClick={() => moveDay(1)}>›</button>
       </div>
       <div className="card center">
-        <div className="muted small" style={{ letterSpacing: '.1em' }}>AGORA</div>
+        <div className="small" style={{ letterSpacing: '.1em', color: '#0b1c52', fontWeight: 700 }}>AGORA</div>
         <div className="clock">{pad(now.getHours())}:{pad(now.getMinutes())}:{pad(now.getSeconds())}</div>
         <button className="punchbtn" onClick={() => onOpenForm({ type: nextType, date: viewedKey })}>
           <FingerprintIcon size={24} /> Bater ponto · {PUNCH_LABEL[nextType]}
@@ -1204,7 +1212,7 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
                 <span className="worked">{dayP.length ? fmtMinutes(calc.worked) : ''}</span>
               )}
               {dot !== 'nenhuma' && (
-                <span className="dot" style={{ background: dot === 'verde' ? 'var(--green)' : dot === 'vermelha' ? 'var(--red)' : dot === 'roxa' ? (isToday ? '#fff' : 'var(--purple)') : '#1c1a17' }} />
+                <span className="dot" style={{ background: dot === 'verde' ? 'var(--green)' : dot === 'vermelha' ? 'var(--red)' : dot === 'roxa' ? (isToday ? '#fff' : 'var(--purple-soft)') : '#1c1a17' }} />
               )}
             </button>
           )
@@ -1338,7 +1346,7 @@ function RelatorioScreen({ store }: { store: Store }) {
 // Ajustes — só 3 botões, em cartões com ícone, como na plataforma
 // ---------------------------------------------------------------------------
 function AjustesScreen({
-  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout, onPanelChange,
+  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout, onPanelChange, onBack,
 }: {
   store: Store
   onEditSettings: () => void
@@ -1348,6 +1356,7 @@ function AjustesScreen({
   onExportExcel: () => void
   onAbout: () => void
   onPanelChange?: (panel: 'none' | 'backup' | 'apagar' | 'tutorial') => void
+  onBack: () => void
 }) {
   const [panel, setPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
   const [confirmClear, setConfirmClear] = useState(false)
@@ -1434,7 +1443,7 @@ function AjustesScreen({
             <li>Todas as marcações do dia</li>
           </ul>
           <p className="muted">Ao importar, volta tudo exatamente como estava.</p>
-          <button className="btn primary block" onClick={() => void doExportJson()} disabled={exporting}>{exporting ? 'Exportando…' : 'Exportar backup JSON'}<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
+          <button className="btn purple block" onClick={() => void doExportJson()} disabled={exporting}>{exporting ? 'Exportando…' : 'Exportar backup JSON'}<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
           {exportMsg && <p className="muted">{exportMsg}</p>}
           <button className="btn block" onClick={() => fileRef.current?.click()}>Importar backup JSON<small>Substitui os dados atuais — pede confirmação.</small></button>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportJson(f); e.target.value = '' }} />
@@ -1470,8 +1479,16 @@ function AjustesScreen({
     )
   }
 
+  // Tela principal dos Ajustes: barra própria com seta de voltar para Hoje,
+  // como nos painéis (Backup, Apagar) — a barra inferior não tem mais Ajustes,
+  // então a volta é por aqui.
   return (
     <div>
+      <div className="topbar">
+        <button className="iconbtn" aria-label="Voltar para Hoje" onClick={onBack}><ArrowLeftIcon size={20} /></button>
+        <h1>Ajustes</h1>
+        <span style={{ width: 44 }} />
+      </div>
       <button className="ajrow" onClick={onEditSettings}>
         <span className="ajicon yellow"><ClockIcon size={20} /></span>
         <span className="ajinfo"><b>Configurar carga horária</b><span>{store.settings.companyName ? `${store.settings.companyName} · Escala ${store.settings.scale} · ${fmtMinutes(store.settings.workdayMinutes)} por dia trabalhado` : 'Nome, cargo, escala e carga horária.'}</span></span>
@@ -1512,14 +1529,7 @@ export default function App() {
    * para não se perder quando o formulário de registro abre e fecha: ao salvar
    * uma batida ou marcação num dia selecionado, a tela volta naquele dia. */
   const [viewedDay, setViewedDay] = useState<string | null>(null)
-  /** Painel aberto dentro dos Ajustes (Backup, Apagar ou tutorial). Com um
-   * painel aberto, a barra superior global e a navegação inferior somem e
-   * o painel vira tela sozinha — uma só barra no topo, como Sobre e
-   * Configurar carga horária. */
-  const [ajPanel, setAjPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
-
   useEffect(() => { saveStore(store) }, [store])
-  useEffect(() => { if (tab !== 'ajustes') setAjPanel('none') }, [tab])
 
   const configured = store.settings.companyName.trim() !== ''
 
@@ -1642,16 +1652,16 @@ export default function App() {
     return <PoliticaPrivacidade onBack={() => setScreen('sobre')} />
   }
 
-  // Com um painel dos Ajustes aberto, esconde a barra superior global e a
-  // navegação inferior: o painel (Backup, Apagar, tutorial) tem a sua
-  // própria barra com seta de voltar e é a única no topo — igual a Sobre
-  // e a Configurar carga horária. Antes, as duas barras sticky se
+  // Com os Ajustes abertos, esconde a barra superior global e a navegação
+  // inferior: a tela de Ajustes (e os painéis Backup, Apagar e tutorial)
+  // tem a sua própria barra com seta de voltar e é a única no topo — igual
+  // a Sobre e a Configurar carga horária. Antes, as duas barras sticky se
   // sobrepunham ao rolar e cortavam o botão.
-  const inAjPanel = tab === 'ajustes' && ajPanel !== 'none'
+  const inAjPanel = tab === 'ajustes'
 
   return (
     <div className="app">
-      {!inAjPanel && <TopBar onSettings={() => setEditingSettings(true)} onAbout={() => setScreen('sobre')} />}
+      {!inAjPanel && <TopBar onSettings={() => setEditingSettings(true)} onAbout={() => setScreen('sobre')} onAjustes={() => setTab('ajustes')} />}
 
       {tab === 'hoje' && (
         <HojeScreen
@@ -1677,7 +1687,7 @@ export default function App() {
           onImportJson={(f) => void importJson(f)}
           onExportExcel={exportExcelReport}
           onAbout={() => setScreen('sobre')}
-          onPanelChange={setAjPanel}
+          onBack={() => setTab('hoje')}
         />
       )}
 
@@ -1685,7 +1695,6 @@ export default function App() {
         <button className={tab === 'hoje' ? 'active' : ''} onClick={() => setTab('hoje')}><span className="ic"><FingerprintIcon size={22} /></span>Hoje</button>
         <button className={tab === 'calendario' ? 'active' : ''} onClick={() => setTab('calendario')}><span className="ic"><CalendarIcon size={22} /></span>Calendário</button>
         <button className={tab === 'relatorio' ? 'active' : ''} onClick={() => setTab('relatorio')}><span className="ic"><BarChartIcon size={22} /></span>Relatório</button>
-        <button className={tab === 'ajustes' ? 'active' : ''} onClick={() => setTab('ajustes')}><span className="ic"><SlidersHorizontalIcon size={22} /></span>Ajustes</button>
       </nav>}
     </div>
   )
