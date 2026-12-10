@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.18,
-versionCode 18). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.19,
+versionCode 19). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.18 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.19 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,10 +76,10 @@ isso o APK 1.0.18 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.18-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.19-apk**
    (`app-release.apk`).
 
-## Backup no Google Drive (1.0.18)
+## Backup no Google Drive (1.0.19)
 
 Em Ajustes → Backup, a seção “Backup na nuvem (Google Drive)” salva o
 backup JSON na pasta oculta appDataFolder do Google Drive da própria
@@ -106,10 +106,14 @@ Cadastro no Google Cloud já feito (2026-12-10) e em produção:
    `257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4.apps.googleusercontent.com`.
    É um identificador público, não um segredo, e a troca do código por
    token usa PKCE, sem client_secret. Tem que ser o Android (e não o Web):
-   o login volta para o app por esquema personalizado
-   (`com.ageu.punchin:/oauth2redirect`) e o Google só aceita esse retorno
-   para clientes Android/iOS/Desktop — com o Client ID Web o login seria
-   recusado com "redirect_uri_mismatch". O Client ID Web do mesmo projeto
+   o login volta para o app pelo endereço com o esquema reverso do Client
+   ID
+   (`com.googleusercontent.apps.257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4:/oauth2redirect`)
+   e o Google só aceita esse retorno para o cliente Android — com o Client
+   ID Web o login seria recusado com "redirect_uri_mismatch", e com o
+   esquema do pacote (`com.ageu.punchin:/oauth2redirect`) foi recusado com
+   "Erro 400: invalid_request" no teste de 10/12/2026. O Client ID Web do
+   mesmo projeto
    é `257791553870-dbrpnu4cuo4vj922eap6fdlvci52sn4q.apps.googleusercontent.com`.
 
 Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
