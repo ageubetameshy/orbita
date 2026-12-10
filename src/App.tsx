@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx'
+import { Capacitor } from '@capacitor/core'
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
+import { Share } from '@capacitor/share'
 import {
   addDays, calcDay, countsForBalance, dateKey, DEFAULT_SETTINGS, diffDays, dotColor,
   expectedMinutes, fmtHHMM, fmtLongDate, fmtMinutes, fmtShortDate, isBeforeCountStart, isFolga, MARK_LABEL,
@@ -39,6 +42,103 @@ function download(filename: string, content: string, mime = 'application/json') 
   a.download = filename
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+/** Erro de cancelamento: o usuário fechou o seletor / o compartilhar sem
+ * escolher nada. Cancelar NÃO é falha de exportação — quem o lança é
+ * tratado à parte e mostra "Exportação cancelada", nunca o erro genérico. */
+export class ExportCancelledError extends Error {
+  constructor() { super('exportação cancelada pelo usuário'); this.name = 'ExportCancelled' }
+}
+
+/** Verdadeiro quando o erro é cancelamento do usuário: AbortError dos
+ * seletores de arquivo/pasta, "User cancelled"/"Share canceled" do
+ * Capacitor, ou o ExportCancelledError acima. */
+export function isExportCancelled(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false
+  const name = (e as { name?: unknown }).name
+  const message = (e as { message?: unknown }).message
+  if (name === 'AbortError' || name === 'ExportCancelled') return true
+  return typeof message === 'string' && /cancel/i.test(message)
+}
+
+/** Salva o texto do backup (JSON já montado e validado) no melhor caminho
+ * disponível, nesta ordem:
+ * 1) App nativo (Capacitor/Android): grava em
+ *    Documentos/Backup_Orbita/<arquivo> com @capacitor/filesystem e abre o
+ *    compartilhar com @capacitor/share — o único caminho confiável no
+ *    Android, porque o WebView não tem seletor de pasta nem download por
+ *    âncora (o clique num <a> com blob: não dispara download nenhum, e o
+ *    código não tinha como saber: parecia "nada acontecer" ou caía no
+ *    catch genérico). Se o usuário fechar o compartilhar, o arquivo já
+ *    está salvo — não é erro.
+ * 2) Navegador com File System Access: seletor de pasta (cria a subpasta
+ *    Backup_Orbita) ou seletor de salvar arquivo. Cancelar o seletor lança
+ *    ExportCancelledError; outro erro (ex.: API presente mas bloqueada no
+ *    WebView) tenta o próximo caminho, em vez de falhar direto.
+ * 3) Download comum por âncora (reserva, só na web). */
+export async function saveBackupText(
+  fileName: string,
+  text: string,
+  // Dependências injetáveis só para teste em Node (o proxy do Capacitor não
+  // deixa interceptar os métodos do plugin depois de importado): no app,
+  // o padrão usa os plugins reais.
+  deps: { isNative: () => boolean; filesystem: typeof Filesystem; share: typeof Share } = {
+    isNative: () => Capacitor.isNativePlatform(),
+    filesystem: Filesystem,
+    share: Share,
+  },
+): Promise<{ mode: string; fileName: string }> {
+  if (deps.isNative()) {
+    const { filesystem, share } = deps
+    try {
+      await filesystem.mkdir({ path: 'Backup_Orbita', directory: Directory.Documents, recursive: true })
+    } catch { /* a pasta já existe */ }
+    const path = `Backup_Orbita/${fileName}`
+    await filesystem.writeFile({ path, data: text, directory: Directory.Documents, encoding: Encoding.UTF8 })
+    const { uri } = await filesystem.getUri({ path, directory: Directory.Documents })
+    try {
+      await share.share({ title: 'Backup Órbita', text: `Backup do Órbita — ${fileName}`, url: uri, dialogTitle: 'Salvar ou enviar o backup' })
+    } catch (e) {
+      if (!isExportCancelled(e)) throw e
+      // Fechou o compartilhar: o arquivo já está salvo em Documentos/Backup_Orbita.
+    }
+    return { mode: 'compartilhar', fileName }
+  }
+  const w = window as unknown as {
+    showDirectoryPicker?: () => Promise<{ getDirectoryHandle: (name: string, opts?: { create?: boolean }) => Promise<{ getFileHandle: (name: string, opts?: { create?: boolean }) => Promise<{ createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }> }> }> }>
+    showSaveFilePicker?: (opts?: { suggestedName?: string; types?: { description?: string; accept?: Record<string, string[]> }[] }) => Promise<{ createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }> }>
+  }
+  if (typeof w.showDirectoryPicker === 'function') {
+    try {
+      const dir = await w.showDirectoryPicker()
+      const sub = await dir.getDirectoryHandle('Backup_Orbita', { create: true })
+      const fh = await sub.getFileHandle(fileName, { create: true })
+      const wr = await fh.createWritable()
+      await wr.write(text)
+      await wr.close()
+      return { mode: 'pasta', fileName }
+    } catch (e) {
+      if (isExportCancelled(e)) throw new ExportCancelledError()
+      // API presente mas bloqueada/erro: tenta o próximo caminho.
+    }
+  }
+  if (typeof w.showSaveFilePicker === 'function') {
+    try {
+      const fh = await w.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [{ description: 'Backup JSON do Órbita', accept: { 'application/json': ['.json'] } }],
+      })
+      const wr = await fh.createWritable()
+      await wr.write(text)
+      await wr.close()
+      return { mode: 'arquivo', fileName }
+    } catch (e) {
+      if (isExportCancelled(e)) throw new ExportCancelledError()
+    }
+  }
+  download(fileName, text)
+  return { mode: 'download', fileName }
 }
 
 function downloadDataUrl(dataUrl: string, filename: string) {
@@ -88,7 +188,7 @@ async function downscalePhoto(file: File): Promise<string> {
  * isso há fallback: carrega a própria imagem exibida e converte via canvas.
  * Se tudo falhar, devolve o valor original: uma foto nunca pode derrubar a
  * exportação inteira com "Não foi possível exportar o backup JSON". */
-async function photoToExportDataUrl(photo: string): Promise<string> {
+export async function photoToExportDataUrl(photo: string): Promise<string> {
   if (!photo || photo.startsWith('data:')) return photo
   try {
     const res = await fetch(photo)
@@ -414,7 +514,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.10'
+const APP_VERSION = '1.0.11'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -511,13 +611,12 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((p) => ({ ...p, [k]: v }))
   const week = [...s.weeklyMinutes]
   const setWeek = (i: number, min: number) => { week[i] = min; set('weeklyMinutes', week) }
-  // Há alterações não salvas se o rascunho difere da configuração guardada.
-  const dirty = JSON.stringify(s) !== JSON.stringify(settings)
 
   function goBack() {
-    // Sem alterações, volta direto; com alterações, avisa antes de sair sem salvar.
-    if (dirty) setShowLeaveConfirm(true)
-    else onBack?.()
+    // Pedido do usuário: ao clicar em voltar, mostrar SEMPRE o aviso
+    // "Tem certeza que deseja voltar sem salvar?", mesmo sem ter editado
+    // nada. (Na primeira abertura não há botão de voltar.)
+    setShowLeaveConfirm(true)
   }
 
   function save() {
@@ -1236,7 +1335,7 @@ function RelatorioScreen({ store }: { store: Store }) {
 // Ajustes — só 3 botões, em cartões com ícone, como na plataforma
 // ---------------------------------------------------------------------------
 function AjustesScreen({
-  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout,
+  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout, onPanelChange,
 }: {
   store: Store
   onEditSettings: () => void
@@ -1245,12 +1344,19 @@ function AjustesScreen({
   onImportJson: (file: File) => void
   onExportExcel: () => void
   onAbout: () => void
+  onPanelChange?: (panel: 'none' | 'backup' | 'apagar' | 'tutorial') => void
 }) {
   const [panel, setPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
   const [confirmClear, setConfirmClear] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
   const [exporting, setExporting] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  // Avisa o App quando um painel abre/fecha: com painel aberto (Backup,
+  // Apagar ou tutorial), o App esconde a barra superior global e a navegação
+  // inferior, e o painel vira tela sozinha — uma só barra no topo, como
+  // Sobre e Configurar carga horária. Sem isso, duas barras sticky se
+  // sobrepunham ao rolar e cortavam o botão, como no vídeo do usuário.
+  useEffect(() => { onPanelChange?.(panel) }, [panel, onPanelChange])
 
   async function doExportJson() {
     setExporting(true)
@@ -1259,9 +1365,14 @@ function AjustesScreen({
       const r = await onExportJson()
       setExportMsg(r.mode === 'pasta'
         ? `Backup salvo como ${r.fileName}, dentro da subpasta Backup_Orbita da pasta que você escolheu — com tudo, incluindo as fotos.`
-        : `Backup JSON exportado como ${r.fileName}, com tudo, incluindo as fotos.`)
-    } catch {
-      setExportMsg('Não foi possível exportar o backup JSON.')
+        : r.mode === 'compartilhar'
+          ? `Backup salvo em Documentos/Backup_Orbita/${r.fileName}, com tudo, incluindo as fotos — use Compartilhar para guardar ou enviar o arquivo.`
+          : `Backup JSON exportado como ${r.fileName}, com tudo, incluindo as fotos.`)
+    } catch (e) {
+      // Cancelar o seletor / fechar o compartilhar não é erro.
+      setExportMsg(isExportCancelled(e)
+        ? 'Exportação cancelada — nenhum arquivo foi salvo.'
+        : 'Não foi possível exportar o backup JSON.')
     } finally {
       setExporting(false)
     }
@@ -1279,7 +1390,7 @@ function AjustesScreen({
           <h3 style={{ marginTop: 0 }}>1. O que o backup guarda</h3>
           <p className="muted">O backup em JSON guarda tudo: as configurações da empresa e da carga horária, todas as batidas (data, hora, tipo, tag, localização e descrição), as fotos das batidas e todas as marcações do dia. Ao importar, volta tudo exatamente como estava.</p>
           <h3>2. Como exportar (fazer o backup)</h3>
-          <p className="muted">Em Ajustes → Backup, toque em “Exportar backup JSON”. Quando o aparelho permite, abre um seletor para você escolher a pasta onde salvar: dentro dela, o Órbita cria sozinho uma subpasta chamada Backup_Orbita e guarda o arquivo lá, com um nome como orbita-backup-2026-12-09.json. Se o seletor não aparecer, o arquivo é baixado com esse mesmo nome.</p>
+          <p className="muted">Em Ajustes → Backup, toque em “Exportar backup JSON”. No aplicativo, o backup é salvo na pasta Documentos/Backup_Orbita do aparelho, com um nome como orbita-backup-2026-12-09.json, e abre a opção de compartilhar para você guardar ou enviar o arquivo. No navegador, abre um seletor para você escolher a pasta onde salvar: dentro dela, o Órbita cria sozinho uma subpasta chamada Backup_Orbita e guarda o arquivo lá. Se o seletor não aparecer, o arquivo é baixado com esse mesmo nome.</p>
           <h3>3. Como importar (restaurar o backup)</h3>
           <p className="muted">Em Ajustes → Backup, toque em “Importar backup JSON” e escolha o arquivo do backup. Importar substitui todos os dados atuais — o aplicativo pede confirmação antes — e restaura tudo, incluindo as fotos.</p>
           <h3>4. Quando fazer backup</h3>
@@ -1398,8 +1509,14 @@ export default function App() {
    * para não se perder quando o formulário de registro abre e fecha: ao salvar
    * uma batida ou marcação num dia selecionado, a tela volta naquele dia. */
   const [viewedDay, setViewedDay] = useState<string | null>(null)
+  /** Painel aberto dentro dos Ajustes (Backup, Apagar ou tutorial). Com um
+   * painel aberto, a barra superior global e a navegação inferior somem e
+   * o painel vira tela sozinha — uma só barra no topo, como Sobre e
+   * Configurar carga horária. */
+  const [ajPanel, setAjPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
 
   useEffect(() => { saveStore(store) }, [store])
+  useEffect(() => { if (tab !== 'ajustes') setAjPanel('none') }, [tab])
 
   const configured = store.settings.companyName.trim() !== ''
 
@@ -1407,13 +1524,12 @@ export default function App() {
 
   /** Exporta o backup JSON e verifica que ele é JSON válido antes de salvar:
    * monta {app: 'orbita', version: 3, exportedAt, settings, punches, marks}
-   * com as fotos em base64 e faz JSON.parse do texto gerado. Ordem de
-   * salvamento: (1) seletor de pasta (showDirectoryPicker) — cria a subpasta
-   * "Backup_Orbita" dentro da pasta escolhida e grava o arquivo lá;
-   * (2) seletor de salvar arquivo (showSaveFilePicker); (3) download comum
-   * com o nome orbita-backup-AAAA-MM-DD.json. Cancelar o seletor não é erro:
-   * não salva nada e não mostra mensagem. O modo usado é devolvido para a
-   * tela mostrar ao usuário (nada de cair para download em silêncio). */
+   * com as fotos em base64 e faz JSON.parse do texto gerado. O salvamento
+   * em si é saveBackupText(): no app nativo grava em
+   * Documentos/Backup_Orbita e abre o compartilhar (Filesystem + Share);
+   * na web, seletor de pasta/arquivo e, por último, download comum.
+   * Cancelar o seletor / o compartilhar não é erro (ExportCancelledError).
+   * O modo usado é devolvido para a tela mostrar ao usuário. */
   async function exportJson(): Promise<{ mode: string; fileName: string }> {
     // Normaliza as fotos antes de montar o JSON: foto guardada como URL é
     // lida (fetch, com fallback via canvas) e vira base64; foto que não pode
@@ -1428,32 +1544,7 @@ export default function App() {
     if (check.app !== 'orbita' || check.version !== 3 || !check.settings || !Array.isArray(check.punches) || !Array.isArray(check.marks)) {
       throw new Error('backup inválido')
     }
-    const fileName = backupFileName()
-    const w = window as unknown as {
-      showDirectoryPicker?: () => Promise<{ getDirectoryHandle: (name: string, opts?: { create?: boolean }) => Promise<{ getFileHandle: (name: string, opts?: { create?: boolean }) => Promise<{ createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }> }> }> }>
-      showSaveFilePicker?: (opts?: { suggestedName?: string; types?: { description?: string; accept?: Record<string, string[]> }[] }) => Promise<{ createWritable: () => Promise<{ write: (data: string) => Promise<void>; close: () => Promise<void> }> }>
-    }
-    if (typeof w.showDirectoryPicker === 'function') {
-      const dir = await w.showDirectoryPicker()
-      const sub = await dir.getDirectoryHandle('Backup_Orbita', { create: true })
-      const fh = await sub.getFileHandle(fileName, { create: true })
-      const wr = await fh.createWritable()
-      await wr.write(text)
-      await wr.close()
-      return { mode: 'pasta', fileName }
-    }
-    if (typeof w.showSaveFilePicker === 'function') {
-      const fh = await w.showSaveFilePicker({
-        suggestedName: fileName,
-        types: [{ description: 'Backup JSON do Órbita', accept: { 'application/json': ['.json'] } }],
-      })
-      const wr = await fh.createWritable()
-      await wr.write(text)
-      await wr.close()
-      return { mode: 'arquivo', fileName }
-    }
-    download(fileName, text)
-    return { mode: 'download', fileName }
+    return saveBackupText(backupFileName(), text)
   }
 
   async function importJson(file: File) {
@@ -1548,9 +1639,16 @@ export default function App() {
     return <PoliticaPrivacidade onBack={() => setScreen('sobre')} />
   }
 
+  // Com um painel dos Ajustes aberto, esconde a barra superior global e a
+  // navegação inferior: o painel (Backup, Apagar, tutorial) tem a sua
+  // própria barra com seta de voltar e é a única no topo — igual a Sobre
+  // e a Configurar carga horária. Antes, as duas barras sticky se
+  // sobrepunham ao rolar e cortavam o botão.
+  const inAjPanel = tab === 'ajustes' && ajPanel !== 'none'
+
   return (
     <div className="app">
-      <TopBar onSettings={() => setEditingSettings(true)} onAbout={() => setScreen('sobre')} />
+      {!inAjPanel && <TopBar onSettings={() => setEditingSettings(true)} onAbout={() => setScreen('sobre')} />}
 
       {tab === 'hoje' && (
         <HojeScreen
@@ -1576,15 +1674,16 @@ export default function App() {
           onImportJson={(f) => void importJson(f)}
           onExportExcel={exportExcelReport}
           onAbout={() => setScreen('sobre')}
+          onPanelChange={setAjPanel}
         />
       )}
 
-      <nav className="nav">
+      {!inAjPanel && <nav className="nav">
         <button className={tab === 'hoje' ? 'active' : ''} onClick={() => setTab('hoje')}><span className="ic"><FingerprintIcon size={22} /></span>Hoje</button>
         <button className={tab === 'calendario' ? 'active' : ''} onClick={() => setTab('calendario')}><span className="ic"><CalendarIcon size={22} /></span>Calendário</button>
         <button className={tab === 'relatorio' ? 'active' : ''} onClick={() => setTab('relatorio')}><span className="ic"><BarChartIcon size={22} /></span>Relatório</button>
         <button className={tab === 'ajustes' ? 'active' : ''} onClick={() => setTab('ajustes')}><span className="ic"><SlidersHorizontalIcon size={22} /></span>Ajustes</button>
-      </nav>
+      </nav>}
     </div>
   )
 }
