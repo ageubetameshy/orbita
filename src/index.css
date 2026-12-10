@@ -80,6 +80,13 @@ input, select, textarea { font: inherit; color: inherit; }
 .btn { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; font-weight: 600; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.purple { background: var(--purple); border-color: var(--purple); color: var(--on-purple); }
+/* Botões azuis da tela de Backup (Exportar backup JSON, Conectar conta
+ * Google, Salvar no Google Drive): título em âmbar #ffc107 (a cor do
+ * botão "Bater ponto · Entrada") e descrição em branco — pedido do usuário
+ * em 10/12/2026. Só vale para os .block (com descrição); o "Exportar CSV
+ * do mês" (sem .block) continua com o título branco. */
+.btn.purple.block { color: #ffc107; }
+.btn.purple.block small { color: #ffffff; }
 .btn.danger { color: var(--red); border-color: var(--red); }
 .btn.block { display: block; width: 100%; text-align: left; padding: 16px; margin-bottom: 10px; font-size: 16px; }
 .btn.block small { display: block; color: var(--dim); font-weight: 400; margin-top: 4px; }

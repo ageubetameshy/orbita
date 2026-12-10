@@ -1616,7 +1616,7 @@ function AjustesScreen({
           <h3>5. Backup não é relatório</h3>
           <p className="muted">O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup e não restaura os seus dados. Só o arquivo JSON restaura tudo.</p>
           <h3>6. Backup na nuvem (Google Drive)</h3>
-          <p className="muted">Em Ajustes → Backup, na seção “Backup na nuvem (Google Drive)”, toque em “Conectar conta Google” e entre com a sua conta. Depois, “Salvar no Google Drive” guarda o backup na pasta reservada ao Órbita no seu Drive, e “Restaurar do Google Drive” traz de volta o backup mais recente — o aplicativo pede confirmação antes de substituir os dados. Cada pessoa usa o próprio Drive: o backup é seu, não do desenvolvedor. Ao fechar o aplicativo, a sessão com o Google termina e é preciso conectar de novo; desconectar não apaga o backup que já está no seu Drive.</p>
+          <p className="muted">Em Ajustes → Backup, na seção “Backup na nuvem (Google Drive)”, toque em “Conectar conta Google” e escolha uma das contas Google do aparelho — é a mesma janelinha do WhatsApp, sem digitar e-mail nem senha. Na primeira vez, o Google pede para autorizar o acesso à pasta do Drive. Depois, “Salvar no Google Drive” guarda o backup na pasta reservada ao Órbita no seu Drive, e “Restaurar do Google Drive” traz de volta o backup mais recente — o aplicativo pede confirmação antes de substituir os dados. Cada pessoa usa o próprio Drive: o backup é seu, não do desenvolvedor. Ao fechar o aplicativo, a sessão com o Google termina e é preciso conectar de novo; desconectar não apaga o backup que já está no seu Drive.</p>
           <button className="btn" style={{ width: '100%' }} onClick={() => setPanel('backup')}>Voltar para o Backup</button>
         </div>
       </div>
@@ -1668,7 +1668,7 @@ function AjustesScreen({
               {cloudEmail ? (
                 <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? 'Desconectando…' : 'Desconectar'}</button>
               ) : (
-                <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? 'Conectando…' : 'Conectar conta Google'}<small>Abre o login do Google no navegador do celular.</small></button>
+                <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? 'Conectando…' : 'Conectar conta Google'}<small>Mostra as contas Google do aparelho para escolher.</small></button>
               )}
               <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? 'Salvando…' : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
               <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? 'Restaurando…' : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
