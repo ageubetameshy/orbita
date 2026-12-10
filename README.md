@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.11,
-versionCode 11). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.12,
+versionCode 12). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.11 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.12 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,7 +76,7 @@ isso o APK 1.0.11 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.11-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.12-apk**
    (`app-release.apk`).
 
 ## Como publicar no GitHub Pages
