@@ -9,15 +9,15 @@
 #      ANDROID_KEY_PASSWORD
 #    Os valores ficam SÓ nos secrets do GitHub — nunca no código.
 # 3. Em Actions, rode o workflow "Build APK Órbita" (Run workflow).
-# 4. Baixe o APK em Artifacts (Orbita-1.0.12-apk).
+# 4. Baixe o APK em Artifacts (Orbita-1.0.13-apk).
 #
 # O APK sai assinado com a mesma keystore fixa das versões 1.0.3–1.0.5,
-# pacote com.ageu.punchin, versionCode 12, versionName 1.0.12 — por isso
-# instala por cima do 1.0.3/1.0.4/1.0.5 sem conflito de pacote.
+# pacote com.ageu.punchin, versionCode 13, versionName 1.0.13 — por isso
+# instala por cima do 1.0.12 sem conflito de pacote.
 #
 # A pasta android/ NÃO é versionada: ela é gerada aqui mesmo pelo
 # `npx cap add android` e corrigida por tools/patch-android.js (versão
-# 1.0.12 + signingConfigs da keystore fixa). Por isso o repositório só
+# 1.0.13 + signingConfigs da keystore fixa). Por isso o repositório só
 # precisa dos arquivos da raiz + src/ + .github/ + tools/ — dá para subir
 # tudo pelo upload web do GitHub, arquivo por arquivo.
 
@@ -48,6 +48,19 @@ jobs:
         run: |
           npx cap add android
           node tools/patch-android.js
+
+      # Ícone do launcher: substitui os ícones padrão do Capacitor pelos
+      # gerados a partir do ícone escuro aprovado (marca branca sobre
+      # gradiente azul-marinho). Inclui o ícone adaptativo (foreground +
+      # background) em mipmap-xxxhdpi.
+      - name: Aplicar ícone do launcher (escuro aprovado)
+        run: |
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp android-icons/mipmap-$d/ic_launcher.png android/app/src/main/res/mipmap-$d/ic_launcher.png
+            cp android-icons/mipmap-$d/ic_launcher_round.png android/app/src/main/res/mipmap-$d/ic_launcher_round.png
+          done
+          cp android-icons/ic_launcher_foreground.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
+          cp android-icons/ic_launcher_background.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_background.png
 
       - name: Sincronizar Capacitor (copia a dist para o projeto Android)
         run: npx cap sync
@@ -143,6 +156,6 @@ jobs:
       - name: Publicar o APK
         uses: actions/upload-artifact@v4
         with:
-          name: Orbita-1.0.12-apk
+          name: Orbita-1.0.13-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
