@@ -11,8 +11,10 @@
  * Login: fluxo OAuth 2.0 com PKCE aberto no navegador do sistema
  * (@capacitor/browser, aba personalizada), NUNCA dentro do WebView — o
  * Google bloqueia login dentro de WebView ("disallowed_useragent"). Depois
- * do login, o Google volta para o app pelo endereço com o esquema do
- * pacote (com.ageu.punchin:/oauth2redirect), recebido por @capacitor/app
+ * do login, o Google volta para o app pelo endereço com o esquema reverso
+ * do Client ID Android
+ * (com.googleusercontent.apps.257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4:/oauth2redirect),
+ * recebido por @capacitor/app
  * ("appUrlOpen"); o filtro de intent correspondente é adicionado ao
  * AndroidManifest por tools/patch-android.js (o manifest é gerado no
  * GitHub Actions, por isso o filtro não está versionado no projeto).
@@ -40,7 +42,8 @@ import { Capacitor } from '@capacitor/core'
  * impactful-veld-517320-a9), tela de consentimento em PRODUÇÃO, sem lista
  * de testes: qualquer conta Google pode entrar. Tem que ser o cliente
  * Android (e não o Web): o login volta para o app por esquema personalizado
- * (com.ageu.punchin:/oauth2redirect) e o Google só aceita esse tipo de
+ * (com.googleusercontent.apps.257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4:/oauth2redirect)
+ * e o Google só aceita esse tipo de
  * retorno para clientes Android/iOS/Desktop — cliente Web só aceita https,
  * e com ele o login seria recusado com redirect_uri_mismatch. É um
  * identificador público, não um segredo: a troca do código por token usa
@@ -55,8 +58,12 @@ export const DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive.appdata',
 ]
 
-/** Para onde o Google volta depois do login (esquema do pacote). */
-export const DRIVE_REDIRECT_URI = 'com.ageu.punchin:/oauth2redirect'
+/** Para onde o Google volta depois do login: o esquema reverso do Client
+ * ID Android (com.googleusercontent.apps.<client-id>:/oauth2redirect).
+ * Tem que ser esse: o cliente Android só aceita esse endereço de retorno —
+ * o esquema do pacote (com.ageu.punchin:/oauth2redirect) é recusado pelo
+ * Google com "Erro 400: invalid_request" (testado em 10/12/2026). */
+export const DRIVE_REDIRECT_URI = 'com.googleusercontent.apps.257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4:/oauth2redirect'
 
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
