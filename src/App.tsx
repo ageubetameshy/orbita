@@ -259,6 +259,16 @@ function ClockIcon({ size = 20 }: { size?: number }) {
     </svg>
   )
 }
+/** Prédio/empresa (tela de boas-vindas, cartão "Sua empresa e sua escala"). */
+function BuildingIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4" y="3" width="16" height="18" rx="1" />
+      <path d="M9 21v-4h6v4" />
+      <path d="M8 7h2M14 7h2M8 11h2M14 11h2" />
+    </svg>
+  )
+}
 function DownloadIcon({ size = 20 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -307,6 +317,13 @@ function ArrowLeftIcon({ size = 20 }: { size?: number }) {
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="m12 19-7-7 7-7" />
       <path d="M19 12H5" />
+    </svg>
+  )
+}
+function CheckIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4 12.5l5 5L20 6.5" />
     </svg>
   )
 }
@@ -521,7 +538,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.14'
+const APP_VERSION = '1.0.15'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -609,12 +626,60 @@ function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
 }
 
 // ---------------------------------------------------------------------------
+// Tela de boas-vindas — só na primeira abertura (sem empresa configurada),
+// antes do formulário "Sua empresa". Mesma estrutura da tela de abertura do
+// Controle de Ponto (barra de 3 etapas, título, texto e 3 cartões), mas com
+// a identidade do Órbita (azul #0B5ED7, azul-marinho #0b1c52, tile da marca).
+// "Começar configuração" vai para "Sua empresa" com a 2ª etapa preenchida;
+// editar a empresa em Ajustes abre o formulário direto, sem esta tela.
+// ---------------------------------------------------------------------------
+function WelcomeScreen({ onStart }: { onStart: () => void }) {
+  return (
+    <div className="app">
+      <div className="topbar">
+        <div className="brand">
+          <img className="brandtile" src="./icone-escuro-arredondado.svg" alt="Logotipo Órbita" />
+          <span className="brandname"><b>Órbita</b><small>controle de ponto</small></span>
+        </div>
+        <span style={{ width: 44 }} />
+      </div>
+      <div className="welcome">
+        <div className="steps" aria-label="Etapa 1 de 3">
+          <span className="step done" /><span className="step" /><span className="step" />
+        </div>
+        <div className="welcome-eyebrow"><ClockIcon size={18} /> CONTROLE DE PONTO</div>
+        <h2>Vamos configurar seu ponto</h2>
+        <p className="muted">Antes de começar, conte onde você trabalha e qual é a sua carga horária. É com isso que o app calcula suas horas, saldos e banco de horas.</p>
+        <div className="welcomecards">
+          <div className="welcomecard">
+            <BuildingIcon size={22} />
+            <div><b>Sua empresa e sua escala</b><span>Nome, cargo, escala manual, 5x2, 6x1 ou 12x36, com entrada prevista, intervalo, tolerância e saldo inicial do banco.</span></div>
+          </div>
+          <div className="welcomecard">
+            <ClockIcon size={22} />
+            <div><b>Batidas e saldo do dia</b><span>Registre entrada, intervalo, volta e saída e o app calcula as horas trabalhadas, o saldo do dia e o banco de horas.</span></div>
+          </div>
+          <div className="welcomecard">
+            <PencilIcon size={22} />
+            <div><b>Pode mudar depois</b><span>Tudo pode ser editado depois em Ajustes → Configurar carga horária.</span></div>
+          </div>
+        </div>
+        <button className="punchbtn blue" onClick={onStart}>Começar configuração <ChevronRightIcon size={20} /></button>
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Tela "Sua empresa" — configuração inicial e edição (Ajustes -> Carga horária)
 // ---------------------------------------------------------------------------
 function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Settings; onSave: (s: Settings) => void; firstRun?: boolean; onBack?: () => void }) {
   const [s, setS] = useState<Settings>(settings)
   const [error, setError] = useState('')
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
+  // Tela de revisão (só na primeira configuração): guarda os dados validados
+  // até o usuário confirmar em "Concluir e começar a usar".
+  const [review, setReview] = useState<Settings | null>(null)
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((p) => ({ ...p, [k]: v }))
   const week = [...s.weeklyMinutes]
   const setWeek = (i: number, min: number) => { week[i] = min; set('weeklyMinutes', week) }
@@ -632,7 +697,11 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
     // 6x1 e 12x36 precisam de um dia de referência para alternar trabalho/folga:
     // sem ele, todos os dias virariam dia de trabalho e a folga automática nunca apareceria.
     const anchor = (s.scale === '6x1' || s.scale === '12x36') && !s.anchorDate ? dateKey(new Date()) : s.anchorDate
-    onSave({ ...s, companyName: s.companyName.trim(), anchorDate: anchor })
+    const done = { ...s, companyName: s.companyName.trim(), anchorDate: anchor }
+    // Na primeira configuração, "Revisar" abre a tela "Tudo certo?" em vez de
+    // salvar direto; na edição em Ajustes, "Salvar" continua salvando direto.
+    if (firstRun) setReview(done)
+    else onSave(done)
   }
 
   return (
@@ -652,7 +721,15 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
           </div>
         </div>
       )}
+      {review ? (
+        <ReviewScreen settings={review} onBack={() => setReview(null)} onConfirm={() => onSave(review)} />
+      ) : (
       <div className="setup">
+        {firstRun && (
+          <div className="steps" aria-label="Etapa 2 de 3">
+            <span className="step done" /><span className="step done" /><span className="step" />
+          </div>
+        )}
         <h2>Sua empresa</h2>
         <p className="muted">{firstRun ? 'Antes de começar, configure sua empresa e sua carga horária.' : 'Nome, cargo e carga horária desta empresa.'}</p>
         <div className="field">
@@ -737,7 +814,42 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
           <div className="muted small">Dias antes desta data ficam com carga 0 e não entram no saldo.</div>
         </div>
         {error && <p className="warn">{error}</p>}
-        <button className="punchbtn" onClick={save}>{firstRun ? 'Concluir' : 'Salvar'}</button>
+        <button className="punchbtn" onClick={save}>{firstRun ? 'Revisar' : 'Salvar'}</button>
+      </div>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Tela "Tudo certo?" — revisão final da primeira configuração (etapa 3 de 3)
+// ---------------------------------------------------------------------------
+function ReviewScreen({ settings, onBack, onConfirm }: { settings: Settings; onBack: () => void; onConfirm: () => void }) {
+  // Carga por dia de trabalho: nas escalas fixas é a carga do dia; na Manual,
+  // a maior carga da semana (o dia de trabalho mais longo).
+  const carga = settings.scale === 'manual'
+    ? fmtMinutes(Math.max(0, ...settings.weeklyMinutes))
+    : fmtMinutes(settings.workdayMinutes)
+  const scaleLabel = { manual: 'Manual', '5x2': '5x2', '6x1': '6x1', '12x36': '12x36' }[settings.scale]
+  return (
+    <div className="review">
+      <div className="steps" aria-label="Etapa 3 de 3">
+        <span className="step done" /><span className="step done" /><span className="step done" />
+      </div>
+      <h2>Tudo certo?</h2>
+      <p className="muted">Confira os dados da sua empresa antes de começar. Se algo estiver errado, volte e corrija — você pode mudar tudo depois em Ajustes.</p>
+      <div className="reviewcard">
+        <span className="reviewcheck"><CheckIcon size={18} /></span>
+        <div>
+          <b>{settings.companyName}</b>
+          {settings.role.trim() && <span>{settings.role}</span>}
+          <span>{scaleLabel} · {carga} por dia de trabalho · entrada {settings.expectedIn} · intervalo {settings.breakMinutes} min</span>
+          <span className="reviewbadge">Empresa inicial</span>
+        </div>
+      </div>
+      <div className="reviewactions">
+        <button className="btn" type="button" onClick={onBack}><ArrowLeftIcon size={18} /> Voltar</button>
+        <button className="punchbtn blue" onClick={onConfirm}><CheckIcon size={20} /> Concluir e começar a usar</button>
       </div>
     </div>
   )
@@ -1523,6 +1635,10 @@ export default function App() {
   const [store, setStore] = useState<Store>(loadStore)
   const [tab, setTab] = useState<Tab>('hoje')
   const [editingSettings, setEditingSettings] = useState(false)
+  /** Boas-vindas: só na primeira abertura (sem empresa configurada), antes do
+   * formulário "Sua empresa". Depois de "Começar configuração" não volta a
+   * aparecer; editar a empresa em Ajustes abre o formulário direto. */
+  const [showWelcome, setShowWelcome] = useState(true)
   const [screen, setScreen] = useState<'none' | 'sobre' | 'privacidade'>('none')
   const [form, setForm] = useState<{ date: string; time: string; type: PunchType; editing?: Punch | null; initialTab?: 'trabalho' | MarkKind } | null>(null)
   /** Dia que a tela Hoje está mostrando (null = hoje). Guardado aqui, no App,
@@ -1594,6 +1710,9 @@ export default function App() {
   }
 
   if (!configured || editingSettings) {
+    if (!configured && showWelcome) {
+      return <WelcomeScreen onStart={() => setShowWelcome(false)} />
+    }
     return (
       <EmpresaScreen
         settings={store.settings}
