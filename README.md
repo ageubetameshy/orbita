@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.19,
-versionCode 19). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.20,
+versionCode 20). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.19 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.20 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,10 +76,10 @@ isso o APK 1.0.19 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.19-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.20-apk**
    (`app-release.apk`).
 
-## Backup no Google Drive (1.0.19)
+## Backup no Google Drive (1.0.20)
 
 Em Ajustes → Backup, a seção “Backup na nuvem (Google Drive)” salva o
 backup JSON na pasta oculta appDataFolder do Google Drive da própria
@@ -98,7 +98,7 @@ por isso o token devolvido inclui
 Google (@codetrix-studio / fork @WMOH-DEV) NÃO serve para o Drive: o
 token que ele devolve no Android tem só os escopos "profile email" e as
 chamadas ao Drive voltam 403. O fluxo PKCE no navegador, usado na 1.0.18,
-foi substituído pelo login nativo na 1.0.19: o esquema do pacote como
+foi substituído pelo login nativo na 1.0.20: o esquema do pacote como
 endereço de retorno era recusado pelo Google com "Erro 400:
 invalid_request" (testado em 10/12/2026). Tokens ficam só em memória — ao
 fechar o app, é preciso conectar de novo; no aparelho só ficam o e-mail e

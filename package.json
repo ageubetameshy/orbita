@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@capacitor/android": "^7.6.11",
+    "@capacitor/app": "^7.1.2",
     "@capacitor/cli": "^7.6.11",
     "@capacitor/core": "^7.6.11",
     "@capacitor/filesystem": "^7.1.9",
@@ -26,5 +27,5 @@
     "preview": "vite preview"
   },
   "type": "module",
-  "version": "1.0.19"
+  "version": "1.0.20"
 }
