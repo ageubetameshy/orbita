@@ -1,12 +1,11 @@
 {
   "dependencies": {
     "@capacitor/android": "^7.6.11",
-    "@capacitor/app": "^7.1.2",
-    "@capacitor/browser": "^7.0.5",
     "@capacitor/cli": "^7.6.11",
     "@capacitor/core": "^7.6.11",
     "@capacitor/filesystem": "^7.1.9",
     "@capacitor/share": "^7.0.4",
+    "orbita-google-auth": "file:plugins/orbita-google-auth",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "xlsx": "^0.18.5"
