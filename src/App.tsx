@@ -298,7 +298,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.8'
+const APP_VERSION = '1.0.9'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -1156,6 +1156,7 @@ function AjustesScreen({
   }
 
   if (panel === 'backup') {
+    const photoCount = store.punches.filter((p) => p.photo).length
     return (
       <div>
         <div className="topbar">
@@ -1163,14 +1164,33 @@ function AjustesScreen({
           <h1>Backup</h1>
           <Menu label="Mais opções" items={[{ label: 'Voltar para os ajustes', onClick: () => setPanel('none') }]} />
         </div>
+        <div className="tiles stats3">
+          <div className="tile"><div className="label">Batidas</div><div className="value">{store.punches.length}</div></div>
+          <div className="tile"><div className="label">Marcações</div><div className="value">{store.marks.length}</div></div>
+          <div className="tile"><div className="label">Fotos</div><div className="value">{photoCount}</div></div>
+        </div>
+        <p className="sectionlabel">Backup dos dados</p>
         <div className="card">
-          <p className="muted">Guarde uma cópia dos seus registros ou traga um backup de volta.</p>
-          <p className="muted">O backup em JSON guarda tudo: as configurações da empresa e da carga horária, todas as batidas (data, hora, tipo, tag, localização e descrição), as fotos das batidas e todas as marcações do dia. Ao importar, volta tudo exatamente como estava. O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup.</p>
-          <button className="btn block" onClick={() => void doExportJson()} disabled={exporting}>{exporting ? 'Exportando…' : 'Exportar backup JSON'}<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
+          <p className="muted">Guarde uma cópia dos seus registros ou traga um backup de volta. O backup em JSON guarda tudo:</p>
+          <ul className="muted" style={{ marginTop: 0, paddingLeft: 20 }}>
+            <li>Configurações da empresa e da carga horária</li>
+            <li>Todas as batidas (data, hora, tipo, tag, localização e descrição)</li>
+            <li>As fotos das batidas</li>
+            <li>Todas as marcações do dia</li>
+          </ul>
+          <p className="muted">Ao importar, volta tudo exatamente como estava.</p>
+          <button className="btn primary block" onClick={() => void doExportJson()} disabled={exporting}>{exporting ? 'Exportando…' : 'Exportar backup JSON'}<small>Arquivo completo do banco de dados, incluindo fotos.</small></button>
           {exportMsg && <p className="muted">{exportMsg}</p>}
           <button className="btn block" onClick={() => fileRef.current?.click()}>Importar backup JSON<small>Substitui os dados atuais — pede confirmação.</small></button>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportJson(f); e.target.value = '' }} />
+        </div>
+        <p className="sectionlabel">Relatório</p>
+        <div className="card">
+          <p className="muted">O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup e não restaura os seus dados.</p>
           <button className="btn block" onClick={onExportExcel}>Exportar relatório em Excel (.xlsx)<small>Só para abrir e conferir — não é backup.</small></button>
+        </div>
+        <p className="sectionlabel">Ajuda</p>
+        <div className="card">
           <button className="btn block" onClick={() => setPanel('tutorial')}>Como usar o backup<small>Passo a passo de exportar, importar e quando fazer backup.</small></button>
         </div>
       </div>

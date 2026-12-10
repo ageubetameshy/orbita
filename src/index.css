@@ -47,6 +47,10 @@ input, select, textarea { font: inherit; color: inherit; }
 .datenav h2 { font-size: 18px; margin: 0; text-align: center; }
 .datenav .iconbtn { width: 40px; height: 40px; }
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 16px 12px; }
+.tiles.stats3 { grid-template-columns: 1fr 1fr 1fr; }
+.tiles.stats3 .tile { padding: 12px; }
+.tiles.stats3 .tile .value { font-size: 22px; }
+.btn.primary.block small { color: inherit; opacity: .75; }
 .tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
 .tile .label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--gold); font-weight: 700; }
 .tile .value { font-size: 26px; font-weight: 800; margin-top: 4px; }
