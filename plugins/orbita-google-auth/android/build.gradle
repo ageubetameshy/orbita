@@ -23,4 +23,10 @@ android {
 dependencies {
     implementation project(':capacitor-android')
     implementation 'com.google.android.gms:play-services-auth:21.2.0'
+    // O Plugin.getActivity() do Capacitor devolve AppCompatActivity e o
+    // plugin usa ActivityResultLauncher — sem estas duas dependências o
+    // Gradle falha com "class file for AppCompatActivity not found"
+    // (build #23, 10/12/2026). Versões iguais às padrão do Capacitor 7.
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.activity:activity:1.9.2'
 }
