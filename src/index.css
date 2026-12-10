@@ -35,6 +35,13 @@ input, select, textarea { font: inherit; color: inherit; }
 .topbar h1 { font-size: 19px; margin: 0; }
 .avatar { width: 44px; height: 44px; border-radius: 50%; background: #e8dcc8; display: flex; align-items: center; justify-content: center; font-size: 26px; overflow: hidden; border: 1px solid var(--border); }
 .iconbtn { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); font-size: 20px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+.iconbtn svg { display: block; flex: none; }
+/* Ícones de linha dentro de botões e de linhas de texto (nada de emoji) */
+.btn svg { display: inline-block; vertical-align: -3px; margin-right: 2px; }
+.btn.block svg { margin-right: 4px; }
+.punchrow .nophoto { color: var(--dim); display: flex; align-items: center; flex: none; }
+.punchrow .locline { display: flex; align-items: center; gap: 4px; }
+.punchrow .locline svg { flex: none; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin: 0 16px 12px; }
 .muted { color: var(--dim); font-size: 13px; }
 .small { font-size: 12px; }

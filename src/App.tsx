@@ -83,6 +83,45 @@ async function downscalePhoto(file: File): Promise<string> {
   }
 }
 
+/** Lê uma foto guardada como URL (blob:, http:...) e devolve base64 para o
+ * backup JSON. O fetch pode ser bloqueado no ambiente do app (WebView) — por
+ * isso há fallback: carrega a própria imagem exibida e converte via canvas.
+ * Se tudo falhar, devolve o valor original: uma foto nunca pode derrubar a
+ * exportação inteira com "Não foi possível exportar o backup JSON". */
+async function photoToExportDataUrl(photo: string): Promise<string> {
+  if (!photo || photo.startsWith('data:')) return photo
+  try {
+    const res = await fetch(photo)
+    if (!res.ok) throw new Error('fetch da foto falhou')
+    const blob = await res.blob()
+    return await new Promise<string>((resolve, reject) => {
+      const r = new FileReader()
+      r.onload = () => resolve(String(r.result))
+      r.onerror = reject
+      r.readAsDataURL(blob)
+    })
+  } catch { /* fallback via canvas abaixo */ }
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const im = new Image()
+      im.onload = () => resolve(im)
+      im.onerror = reject
+      im.src = photo
+    })
+    const max = 1280
+    const scale = Math.min(1, max / Math.max(img.width, img.height))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(img.width * scale))
+    canvas.height = Math.max(1, Math.round(img.height * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return photo
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.85)
+  } catch {
+    return photo
+  }
+}
+
 /** Nome do arquivo de backup de hoje: orbita-backup-AAAA-MM-DD.json */
 function backupFileName(d = new Date()): string {
   return `orbita-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`
@@ -142,6 +181,84 @@ function ChevronRightIcon({ size = 20 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <polyline points="9 18 15 12 9 6" />
+    </svg>
+  )
+}
+/** Mais ícones de linha estilo Lucide — nada de emoji na interface. */
+function MenuIcon({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <line x1="4" x2="20" y1="6" y2="6" />
+      <line x1="4" x2="20" y1="12" y2="12" />
+      <line x1="4" x2="20" y1="18" y2="18" />
+    </svg>
+  )
+}
+function XIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </svg>
+  )
+}
+function ArrowLeftIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m12 19-7-7 7-7" />
+      <path d="M19 12H5" />
+    </svg>
+  )
+}
+function TrashIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 6h18" />
+      <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+      <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+    </svg>
+  )
+}
+function MapPinIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+      <circle cx="12" cy="10" r="3" />
+    </svg>
+  )
+}
+function CameraIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+      <circle cx="12" cy="13" r="3" />
+    </svg>
+  )
+}
+function PencilIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+      <path d="m15 5 4 4" />
+    </svg>
+  )
+}
+function BedIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 4v16" />
+      <path d="M2 8h18a2 2 0 0 1 2 2v10" />
+      <path d="M2 17h20" />
+      <path d="M6 8v9" />
+    </svg>
+  )
+}
+function InfoIcon({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
     </svg>
   )
 }
@@ -219,13 +336,15 @@ function Menu({ label, items }: { label: string; items: { label: string; onClick
   )
 }
 
-/** Barra superior da plataforma: hambúrguer à esquerda, avatar no centro, ⋯ à direita. */
+/** Barra superior: só o menu hambúrguer à esquerda (ícone de linha) e o título.
+ * O segundo botão ⋯ da direita foi removido: ele duplicava o menu e, nas telas
+ * internas, aparecia um segundo ⋯ cortado por baixo do cabeçalho. */
 function TopBar({ onSettings, onAbout }: { onSettings: () => void; onAbout: () => void }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="topbar">
       <div className="menu">
-        <button className="iconbtn" aria-label="Menu" onClick={() => setOpen((o) => !o)}>☰</button>
+        <button className="iconbtn" aria-label="Menu" onClick={() => setOpen((o) => !o)}><MenuIcon size={22} /></button>
         {open && (
           <div className="pop" style={{ left: 0, right: 'auto' }}>
             <button onClick={() => { setOpen(false); onSettings() }}>Configurar carga horária</button>
@@ -234,10 +353,7 @@ function TopBar({ onSettings, onAbout }: { onSettings: () => void; onAbout: () =
         )}
       </div>
       <h1>Órbita</h1>
-      <Menu label="Mais opções" items={[
-        { label: 'Configurar carga horária', onClick: onSettings },
-        { label: 'Sobre o Órbita', onClick: onAbout },
-      ]} />
+      <span style={{ width: 44 }} />
     </div>
   )
 }
@@ -247,15 +363,15 @@ function PhotoViewer({ photo, fileName, onClose, onRemove }: { photo: string; fi
   const [confirmRemove, setConfirmRemove] = useState(false)
   return (
     <div className="photoviewer" role="dialog" aria-label="Visualização da foto">
-      <button className="iconbtn pvclose" aria-label="Fechar" onClick={onClose}>✕</button>
+      <button className="iconbtn pvclose" aria-label="Fechar" onClick={onClose}><XIcon size={20} /></button>
       <img src={photo} alt="Foto do ponto" />
       <div className="pvbuttons">
-        <button className="btn" onClick={() => downloadDataUrl(photo, fileName)}>⬇ Baixar</button>
+        <button className="btn" onClick={() => downloadDataUrl(photo, fileName)}><DownloadIcon size={18} /> Baixar</button>
         <button className="btn danger" onClick={() => {
           if (confirmRemove) { onRemove(); onClose() }
           else setConfirmRemove(true)
         }}>
-          {confirmRemove ? 'Toque de novo para remover' : '🗑 Remover imagem'}
+          {confirmRemove ? 'Toque de novo para remover' : <><TrashIcon size={18} /> Remover imagem</>}
         </button>
         <button className="btn" onClick={onClose}>Fechar</button>
       </div>
@@ -279,7 +395,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
       <div className="sheetcard" onClick={(e) => e.stopPropagation()}>
         <div className="row between">
           <h3 style={{ margin: 0 }}>Anexar foto</h3>
-          <button className="iconbtn" aria-label="Fechar" onClick={onClose}>✕</button>
+          <button className="iconbtn" aria-label="Fechar" onClick={onClose}><XIcon size={20} /></button>
         </div>
         <p className="muted">Escolha de onde vem a foto do registro.</p>
         <button className="btn block" onClick={() => galleryRef.current?.click()}>
@@ -298,13 +414,13 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.9'
+const APP_VERSION = '1.0.10'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
     <div className="app">
       <div className="topbar">
-        <button className="iconbtn" aria-label="Voltar" onClick={onBack}>←</button>
+        <button className="iconbtn" aria-label="Voltar" onClick={onBack}><ArrowLeftIcon size={20} /></button>
         <h1>Sobre o Órbita</h1>
         <span style={{ width: 44 }} />
       </div>
@@ -334,7 +450,7 @@ function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
   return (
     <div className="app">
       <div className="topbar">
-        <button className="iconbtn" aria-label="Voltar" onClick={onBack}>←</button>
+        <button className="iconbtn" aria-label="Voltar" onClick={onBack}><ArrowLeftIcon size={20} /></button>
         <h1>Política de privacidade</h1>
         <span style={{ width: 44 }} />
       </div>
@@ -388,12 +504,21 @@ function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
 // ---------------------------------------------------------------------------
 // Tela "Sua empresa" — configuração inicial e edição (Ajustes -> Carga horária)
 // ---------------------------------------------------------------------------
-function EmpresaScreen({ settings, onSave, firstRun }: { settings: Settings; onSave: (s: Settings) => void; firstRun?: boolean }) {
+function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Settings; onSave: (s: Settings) => void; firstRun?: boolean; onBack?: () => void }) {
   const [s, setS] = useState<Settings>(settings)
   const [error, setError] = useState('')
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((p) => ({ ...p, [k]: v }))
   const week = [...s.weeklyMinutes]
   const setWeek = (i: number, min: number) => { week[i] = min; set('weeklyMinutes', week) }
+  // Há alterações não salvas se o rascunho difere da configuração guardada.
+  const dirty = JSON.stringify(s) !== JSON.stringify(settings)
+
+  function goBack() {
+    // Sem alterações, volta direto; com alterações, avisa antes de sair sem salvar.
+    if (dirty) setShowLeaveConfirm(true)
+    else onBack?.()
+  }
 
   function save() {
     if (!s.companyName.trim()) { setError('Informe o nome da empresa.'); return }
@@ -406,10 +531,20 @@ function EmpresaScreen({ settings, onSave, firstRun }: { settings: Settings; onS
   return (
     <div className="app">
       <div className="topbar">
-        <span style={{ width: 44 }} />
+        {firstRun ? <span style={{ width: 44 }} /> : <button className="iconbtn" aria-label="Voltar" onClick={goBack}><ArrowLeftIcon size={20} /></button>}
         <h1>Órbita</h1>
-        {!firstRun ? <Menu label="Mais opções" items={[{ label: 'Voltar para os ajustes', onClick: () => onSave(s) }]} /> : <span style={{ width: 44 }} />}
+        <span style={{ width: 44 }} />
       </div>
+      {showLeaveConfirm && (
+        <div className="sheet" role="dialog" aria-label="Voltar sem salvar">
+          <div className="sheetcard">
+            <h3 style={{ margin: '0 0 8px' }}>Tem certeza que deseja voltar sem salvar?</h3>
+            <p className="muted">Todas as alterações serão perdidas.</p>
+            <button className="btn danger block" onClick={() => { setShowLeaveConfirm(false); onBack?.() }}>Sim, voltar sem salvar</button>
+            <button className="btn primary block" onClick={() => setShowLeaveConfirm(false)}>Não, continuar editando</button>
+          </div>
+        </div>
+      )}
       <div className="setup">
         <h2>Sua empresa</h2>
         <p className="muted">{firstRun ? 'Antes de começar, configure sua empresa e sua carga horária.' : 'Nome, cargo e carga horária desta empresa.'}</p>
@@ -519,7 +654,7 @@ function NovoRegistro({
   onSaveMark: (m: DayMark) => void
 }) {
   const [tab, setTab] = useState<'trabalho' | MarkKind>(initialTab || 'trabalho')
-  const [date, setDate] = useState(editing?.date || initial.date)
+  const [date] = useState(editing?.date || initial.date)
   const [time, setTime] = useState(editing?.time || initial.time)
   const [type, setType] = useState<PunchType>(editing?.type || initial.type)
   const [nextDay, setNextDay] = useState(false)
@@ -596,12 +731,9 @@ function NovoRegistro({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="iconbtn" aria-label="Voltar" onClick={onCancel}>←</button>
+        <button className="iconbtn" aria-label="Voltar" onClick={onCancel}><ArrowLeftIcon size={20} /></button>
         <h1>{editing ? 'Editar batida' : 'Novo registro'}</h1>
-        <Menu label="Mais opções" items={[
-          { label: 'Voltar', onClick: onCancel },
-          { label: 'Restaurar valores', onClick: () => { setTime(initial.time); setDate(initial.date); setType(initial.type); setTag(''); setNote(''); setPhoto(editing?.photo) } },
-        ]} />
+        <span style={{ width: 44 }} />
       </div>
 
       <div className="pills" style={{ padding: '0 16px 12px' }}>
@@ -649,7 +781,7 @@ function NovoRegistro({
               <button type="button" onClick={() => setViewPhoto(true)} style={{ border: 'none', background: 'none', padding: 0 }}>
                 <img src={photo} alt="Foto do ponto — toque para ampliar" style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 12, display: 'block' }} />
               </button>
-              <button className="btn" onClick={() => setPhoto(undefined)}>✕ Remover foto</button>
+              <button className="btn" onClick={() => setPhoto(undefined)}><XIcon size={16} /> Remover foto</button>
             </div>
           )}
           {photo && viewPhoto && (
@@ -667,12 +799,12 @@ function NovoRegistro({
                 <option value="">Selecione uma tag</option>
                 {TAGS.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
-              <button className="iconbtn" aria-label="O que é uma tag?" onClick={() => setShowTagInfo((v) => !v)}>ⓘ</button>
+              <button className="iconbtn" aria-label="O que é uma tag?" onClick={() => setShowTagInfo((v) => !v)}><InfoIcon size={20} /></button>
             </div>
             {showTagInfo && <div className="muted small">A tag identifica o tipo de batida (ex.: Plantão) e aparece na lista do dia e no backup.</div>}
           </div>
           <button className="btn" onClick={getLocation} disabled={locating} style={{ width: '100%', marginBottom: 10 }}>
-            📍 {locating ? 'Obtendo localização…' : coords ? `Localização obtida (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})` : 'Obter localização'}
+            <MapPinIcon size={18} /> {locating ? 'Obtendo localização…' : coords ? `Localização obtida (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})` : 'Obter localização'}
           </button>
           <div className="field">
             <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Nome do local (opcional) — ex.: Hospital, recepção" />
@@ -721,9 +853,14 @@ function MarkForm({ kind, date, onCancel, onSave }: { kind: MarkKind; date: stri
 // Tela Hoje
 // ---------------------------------------------------------------------------
 function HojeScreen({
-  store, onDeletePunch, onOpenForm, onOpenMarkDay, onEditPunch, onRemovePhoto, onAttachPhoto,
+  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onOpenMarkDay, onEditPunch, onRemovePhoto, onAttachPhoto,
 }: {
   store: Store
+  /** Dia que a tela Hoje está mostrando — controlado pelo App, não pela tela:
+   * assim ele sobrevive ao formulário de registro e, ao salvar uma batida
+   * num dia selecionado (ex.: ontem), a tela volta mostrando aquele dia. */
+  viewedKey: string
+  onViewedKeyChange: (key: string) => void
   onDeletePunch: (id: string) => void
   onOpenForm: (preset?: { type?: PunchType; date?: string }) => void
   onOpenMarkDay: (date: string) => void
@@ -737,7 +874,7 @@ function HojeScreen({
     const t = setInterval(() => setNow(new Date()), 1000)
     return () => clearInterval(t)
   }, [])
-  const [viewedKey, setViewedKey] = useState(dateKey(new Date()))
+  const setViewedKey = onViewedKeyChange
   const viewed = parseDateKey(viewedKey)
   const isToday = viewedKey === dateKey(now)
   const dayPunches = punches.filter((p) => p.date === viewedKey).sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
@@ -842,18 +979,18 @@ function HojeScreen({
             <button type="button" className="thumbbtn" aria-label="Ver foto da batida" onClick={() => setViewPhoto(p)}>
               <img className="thumb" src={p.photo} alt="" />
             </button>
-          ) : <span style={{ fontSize: 28 }}>🕐</span>}
+          ) : <span className="nophoto" aria-hidden="true"><ClockIcon size={28} /></span>}
           <div className="info">
             <div><span className="time">{p.time}</span> <span className="type">{PUNCH_LABEL[p.type]}</span></div>
             {p.tag && <span className="tag">{p.tag}</span>}
             {p.note && <div className="muted small">{p.note}</div>}
-            {p.location && <div className="muted small">📍 {p.location}</div>}
+            {p.location && <div className="muted small locline"><MapPinIcon size={14} /> {p.location}</div>}
           </div>
           <button className="iconbtn" aria-label={p.photo ? 'Ver foto' : 'Adicionar foto à batida'} onClick={() => {
             if (p.photo) setViewPhoto(p)
             else setAttachTarget(p.id)
-          }}>📷</button>
-          <button className="iconbtn" aria-label="Editar batida" onClick={() => onEditPunch(p)}>✏️</button>
+          }}><CameraIcon size={20} /></button>
+          <button className="iconbtn" aria-label="Editar batida" onClick={() => onEditPunch(p)}><PencilIcon size={20} /></button>
           <Menu label="Mais opções da batida" items={[
             { label: confirmDelete === p.id ? 'Toque de novo para apagar' : 'Apagar batida', danger: true, onClick: () => {
               if (confirmDelete === p.id) { onDeletePunch(p.id); setConfirmDelete(null) }
@@ -958,7 +1095,7 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
             <button key={key} className={`daycell${isToday && !todayAbonado ? ' today' : ''}${todayAbonado ? ' todayAbonado' : ''}${beforeCount ? ' before' : ''}`} onClick={() => onOpenDay(key)}>
               <span>{dt.getDate()}</span>
               {beforeCount ? null : showFolgaBadge ? (
-                <span className="folga">🛏️ Folga</span>
+                <span className="folga"><BedIcon size={11} /> Folga</span>
               ) : mark ? (
                 <span className="marklabel">{MARK_LABEL[mark.kind]}</span>
               ) : (
@@ -1134,9 +1271,9 @@ function AjustesScreen({
     return (
       <div>
         <div className="topbar">
-          <span style={{ width: 44 }} />
+          <button className="iconbtn" aria-label="Voltar para o Backup" onClick={() => setPanel('backup')}><ArrowLeftIcon size={20} /></button>
           <h1>Como usar o backup</h1>
-          <Menu label="Mais opções" items={[{ label: 'Voltar para o Backup', onClick: () => setPanel('backup') }]} />
+          <span style={{ width: 44 }} />
         </div>
         <div className="card">
           <h3 style={{ marginTop: 0 }}>1. O que o backup guarda</h3>
@@ -1160,14 +1297,18 @@ function AjustesScreen({
     return (
       <div>
         <div className="topbar">
-          <span style={{ width: 44 }} />
+          <button className="iconbtn" aria-label="Voltar para os ajustes" onClick={() => setPanel('none')}><ArrowLeftIcon size={20} /></button>
           <h1>Backup</h1>
-          <Menu label="Mais opções" items={[{ label: 'Voltar para os ajustes', onClick: () => setPanel('none') }]} />
+          <span style={{ width: 44 }} />
         </div>
         <div className="tiles stats3">
           <div className="tile"><div className="label">Batidas</div><div className="value">{store.punches.length}</div></div>
           <div className="tile"><div className="label">Marcações</div><div className="value">{store.marks.length}</div></div>
           <div className="tile"><div className="label">Fotos</div><div className="value">{photoCount}</div></div>
+        </div>
+        <p className="sectionlabel">Ajuda</p>
+        <div className="card">
+          <button className="btn block" onClick={() => setPanel('tutorial')}>Como usar o backup<small>Passo a passo de exportar, importar e quando fazer backup.</small></button>
         </div>
         <p className="sectionlabel">Backup dos dados</p>
         <div className="card">
@@ -1189,10 +1330,6 @@ function AjustesScreen({
           <p className="muted">O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup e não restaura os seus dados.</p>
           <button className="btn block" onClick={onExportExcel}>Exportar relatório em Excel (.xlsx)<small>Só para abrir e conferir — não é backup.</small></button>
         </div>
-        <p className="sectionlabel">Ajuda</p>
-        <div className="card">
-          <button className="btn block" onClick={() => setPanel('tutorial')}>Como usar o backup<small>Passo a passo de exportar, importar e quando fazer backup.</small></button>
-        </div>
       </div>
     )
   }
@@ -1201,9 +1338,9 @@ function AjustesScreen({
     return (
       <div>
         <div className="topbar">
-          <span style={{ width: 44 }} />
+          <button className="iconbtn" aria-label="Voltar para os ajustes" onClick={() => setPanel('none')}><ArrowLeftIcon size={20} /></button>
           <h1>Apagar registros</h1>
-          <Menu label="Mais opções" items={[{ label: 'Voltar para os ajustes', onClick: () => setPanel('none') }]} />
+          <span style={{ width: 44 }} />
         </div>
         <div className="card">
           <p>Apaga <b>tudo</b>: batidas, marcações e fotos <b>e também a configuração da empresa e da carga horária</b> (nome, cargo, escala, carga, horários previstos, tolerância, saldo inicial e “Contagem começa em”). Depois de apagar, o app volta para a tela inicial de configuração “Sua empresa”, como na primeira abertura. Faça um backup JSON antes, se quiser guardar.</p>
@@ -1257,6 +1394,10 @@ export default function App() {
   const [editingSettings, setEditingSettings] = useState(false)
   const [screen, setScreen] = useState<'none' | 'sobre' | 'privacidade'>('none')
   const [form, setForm] = useState<{ date: string; time: string; type: PunchType; editing?: Punch | null; initialTab?: 'trabalho' | MarkKind } | null>(null)
+  /** Dia que a tela Hoje está mostrando (null = hoje). Guardado aqui, no App,
+   * para não se perder quando o formulário de registro abre e fecha: ao salvar
+   * uma batida ou marcação num dia selecionado, a tela volta naquele dia. */
+  const [viewedDay, setViewedDay] = useState<string | null>(null)
 
   useEffect(() => { saveStore(store) }, [store])
 
@@ -1274,7 +1415,13 @@ export default function App() {
    * não salva nada e não mostra mensagem. O modo usado é devolvido para a
    * tela mostrar ao usuário (nada de cair para download em silêncio). */
   async function exportJson(): Promise<{ mode: string; fileName: string }> {
-    const payload = { app: 'orbita', version: 3, exportedAt: new Date().toISOString(), settings: store.settings, punches: store.punches, marks: store.marks }
+    // Normaliza as fotos antes de montar o JSON: foto guardada como URL é
+    // lida (fetch, com fallback via canvas) e vira base64; foto que não pode
+    // ser lida segue com o valor original — nunca derruba a exportação.
+    const punches = await Promise.all(store.punches.map(async (p) => (
+      p.photo ? { ...p, photo: await photoToExportDataUrl(p.photo) } : p
+    )))
+    const payload = { app: 'orbita', version: 3, exportedAt: new Date().toISOString(), settings: store.settings, punches, marks: store.marks }
     const text = JSON.stringify(payload, null, 2)
     // Verificação: o export só sai se o JSON gerado for válido.
     const check = JSON.parse(text) as { app?: string; version?: number; settings?: unknown; punches?: unknown[]; marks?: unknown[] }
@@ -1348,6 +1495,7 @@ export default function App() {
         settings={store.settings}
         firstRun={!configured}
         onSave={(s) => { update((prev) => ({ ...prev, settings: s })); setEditingSettings(false) }}
+        onBack={() => setEditingSettings(false)}
       />
     )
   }
@@ -1367,10 +1515,15 @@ export default function App() {
               ? prev.punches.map((x) => (x.id === p.id ? p : x))
               : [...prev.punches, p],
           }))
+          // Volta para a tela do dia daquele registro — não para o dia de hoje.
+          setViewedDay(p.date)
+          setTab('hoje')
           setForm(null)
         }}
         onSaveMark={(m) => {
           update((prev) => ({ ...prev, marks: [...prev.marks.filter((x) => x.date !== m.date), m] }))
+          setViewedDay(m.date)
+          setTab('hoje')
           setForm(null)
         }}
       />
@@ -1402,6 +1555,8 @@ export default function App() {
       {tab === 'hoje' && (
         <HojeScreen
           store={store}
+          viewedKey={viewedDay || dateKey(new Date())}
+          onViewedKeyChange={setViewedDay}
           onDeletePunch={(id) => update((prev) => ({ ...prev, punches: prev.punches.filter((p) => p.id !== id) }))}
           onOpenForm={openForm}
           onOpenMarkDay={(date) => setForm({ date, time: '08:00', type: 'entrada', initialTab: 'falta' })}
