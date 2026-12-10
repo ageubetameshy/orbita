@@ -538,7 +538,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.16'
+const APP_VERSION = '1.0.17'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -1072,7 +1072,7 @@ function MarkForm({ kind, date, onCancel, onSave }: { kind: MarkKind; date: stri
 // Tela Hoje
 // ---------------------------------------------------------------------------
 function HojeScreen({
-  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onOpenMarkDay, onEditPunch, onRemovePhoto, onAttachPhoto,
+  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onEditPunch, onRemovePhoto, onAttachPhoto,
 }: {
   store: Store
   /** Dia que a tela Hoje está mostrando — controlado pelo App, não pela tela:
@@ -1082,7 +1082,6 @@ function HojeScreen({
   onViewedKeyChange: (key: string) => void
   onDeletePunch: (id: string) => void
   onOpenForm: (preset?: { type?: PunchType; date?: string }) => void
-  onOpenMarkDay: (date: string) => void
   onEditPunch: (p: Punch) => void
   onRemovePhoto: (id: string) => void
   onAttachPhoto: (id: string, photo: string) => void
@@ -1183,13 +1182,7 @@ function HojeScreen({
         ))}
       </div>
 
-      <div className="row between" style={{ margin: '8px 16px' }}>
-        <h3 style={{ margin: 0 }}>Batidas do dia</h3>
-        <div className="row">
-          <button className="btn" onClick={() => onOpenMarkDay(viewedKey)}>Marcar dia</button>
-          <button className="btn purple" onClick={() => onOpenForm({ date: viewedKey })}>+ Batida manual</button>
-        </div>
-      </div>
+      <h3 style={{ margin: '8px 16px' }}>Batidas do dia</h3>
 
       {dayPunches.length === 0 && <p className="muted" style={{ margin: '0 16px 12px' }}>{isToday ? 'Nenhuma batida hoje ainda.' : 'Nenhuma batida neste dia.'}</p>}
       {dayPunches.map((p) => (
@@ -1231,6 +1224,9 @@ function HojeScreen({
           onClose={() => setViewPhoto(null)}
           onRemove={() => { onRemovePhoto(viewPhoto.id); setViewPhoto(null) }}
         />
+      )}
+      {isToday && !mark && (
+        <button className="fab" aria-label="Bater ponto" onClick={() => onOpenForm({ type: nextType, date: viewedKey })}>+</button>
       )}
     </div>
   )
@@ -1789,7 +1785,6 @@ export default function App() {
           onViewedKeyChange={setViewedDay}
           onDeletePunch={(id) => update((prev) => ({ ...prev, punches: prev.punches.filter((p) => p.id !== id) }))}
           onOpenForm={openForm}
-          onOpenMarkDay={(date) => setForm({ date, time: '08:00', type: 'entrada', initialTab: 'falta' })}
           onEditPunch={(p) => setForm({ date: p.date, time: p.time, type: p.type, editing: p })}
           onRemovePhoto={(id) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo: undefined } : p)) }))}
           onAttachPhoto={(id, photo) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo } : p)) }))}

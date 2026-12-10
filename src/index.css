@@ -54,6 +54,11 @@ input, select, textarea { font: inherit; color: inherit; }
 .punchbtn { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; background: var(--accent); color: var(--on-accent); border: none; border-radius: 16px; padding: 18px; font-size: 19px; font-weight: 800; margin-top: 10px; }
 .punchbtn:hover { background: var(--accent-strong); }
 .punchbtn svg { flex: none; }
+/* Botão flutuante "+" (estilo WhatsApp): quadrado de cantos arredondados,
+   mesmo amarelo do botão "Bater ponto · Entrada", fixo no canto inferior
+   direito, totalmente acima da navegação inferior. */
+.fab { position: fixed; right: 16px; bottom: calc(84px + env(safe-area-inset-bottom)); width: 56px; height: 56px; border-radius: 18px; background: var(--accent); color: var(--on-accent); border: none; font-size: 34px; font-weight: 400; line-height: 1; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0, 0, 0, .28); z-index: 20; cursor: pointer; padding: 0 0 3px; }
+.fab:active { background: var(--accent-strong); }
 .datenav { display: flex; align-items: center; justify-content: space-between; margin: 4px 16px 12px; }
 .datenav h2 { font-size: 18px; margin: 0; text-align: center; }
 .datenav .iconbtn { width: 40px; height: 40px; }
