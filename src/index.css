@@ -150,6 +150,11 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 /* Popup "Anexar foto" (Galeria / Câmera) */
 .sheet { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 40; display: flex; align-items: flex-end; justify-content: center; }
 .sheetcard { background: var(--surface); border-radius: 24px 24px 0 0; padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); width: 100%; max-width: 560px; }
+/* Variante centralizada, só para avisos de confirmação (ex.: voltar sem
+ * salvar): a caixa aparece no meio da tela, não embaixo como gaveta.
+ * O popup Galeria/Câmera continua usando .sheet normal, embaixo. */
+.sheet.center { align-items: center; }
+.sheet.center .sheetcard { border-radius: 24px; padding-bottom: 20px; }
 .sheetcard .btn.block { margin-bottom: 10px; }
 /* Sobre o Órbita — relógio roxo com borda dourada, como no exemplo do Punch In */
 .sobre { padding: 8px 16px 24px; text-align: center; }

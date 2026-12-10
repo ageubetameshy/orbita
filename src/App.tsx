@@ -514,7 +514,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.11'
+const APP_VERSION = '1.0.12'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -635,7 +635,7 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
         <span style={{ width: 44 }} />
       </div>
       {showLeaveConfirm && (
-        <div className="sheet" role="dialog" aria-label="Voltar sem salvar">
+        <div className="sheet center" role="dialog" aria-label="Voltar sem salvar">
           <div className="sheetcard">
             <h3 style={{ margin: '0 0 8px' }}>Tem certeza que deseja voltar sem salvar?</h3>
             <p className="muted">Todas as alterações serão perdidas.</p>
@@ -1180,22 +1180,25 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
           const mark = marks.find((x) => x.date === key)
           const dayP = punches.filter((p) => p.date === key)
           const folga = isFolga(dt, settings)
-          // Dia antes do início da contagem: apagado, sem bolinha, sem selo
-          // "Folga", sem rótulo de marcação e sem tempo trabalhado exibido —
-          // igual à plataforma (só o número do dia, apagado).
+          // Dia antes do início da contagem: apagado, sem bolinha, sem rótulo
+          // de marcação e sem tempo trabalhado exibido — mas o selo "Folga"
+          // continua aparecendo (apagado junto com o dia, pela opacidade da
+          // classe .before), só para conferir as folgas da escala. Não conta
+          // nada: dot continua 'nenhuma' e o calc já zera antes da contagem.
           const beforeCount = isBeforeCountStart(key, settings)
           const dot = beforeCount ? 'nenhuma' : dotColor(dt, today, settings, dayP, mark)
           const calc = calcDay(dayP, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount)
           const todayAbonado = isToday && mark && mark.kind !== 'falta' && !beforeCount
-          // Folga automática sem batida: só o selo "Folga". Com batida, mostra
-          // o trabalhado e a bolinha, como na plataforma.
-          const showFolgaBadge = folga && !mark && dayP.length === 0 && !beforeCount
+          // Folga automática sem batida: só o selo "Folga" — inclusive nos
+          // dias antes da contagem (apagado). Com batida, mostra o
+          // trabalhado e a bolinha, como na plataforma.
+          const showFolgaBadge = folga && !mark && dayP.length === 0
           return (
             <button key={key} className={`daycell${isToday && !todayAbonado ? ' today' : ''}${todayAbonado ? ' todayAbonado' : ''}${beforeCount ? ' before' : ''}`} onClick={() => onOpenDay(key)}>
               <span>{dt.getDate()}</span>
-              {beforeCount ? null : showFolgaBadge ? (
+              {showFolgaBadge ? (
                 <span className="folga"><BedIcon size={11} /> Folga</span>
-              ) : mark ? (
+              ) : beforeCount ? null : mark ? (
                 <span className="marklabel">{MARK_LABEL[mark.kind]}</span>
               ) : (
                 <span className="worked">{dayP.length ? fmtMinutes(calc.worked) : ''}</span>
