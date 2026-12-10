@@ -9,15 +9,15 @@
 #      ANDROID_KEY_PASSWORD
 #    Os valores ficam SÓ nos secrets do GitHub — nunca no código.
 # 3. Em Actions, rode o workflow "Build APK Órbita" (Run workflow).
-# 4. Baixe o APK em Artifacts (Orbita-1.0.13-apk).
+# 4. Baixe o APK em Artifacts (Orbita-1.0.14-apk).
 #
 # O APK sai assinado com a mesma keystore fixa das versões 1.0.3–1.0.5,
-# pacote com.ageu.punchin, versionCode 13, versionName 1.0.13 — por isso
-# instala por cima do 1.0.12 sem conflito de pacote.
+# pacote com.ageu.punchin, versionCode 14, versionName 1.0.14 — por isso
+# instala por cima do 1.0.13 sem conflito de pacote.
 #
 # A pasta android/ NÃO é versionada: ela é gerada aqui mesmo pelo
 # `npx cap add android` e corrigida por tools/patch-android.js (versão
-# 1.0.13 + signingConfigs da keystore fixa). Por isso o repositório só
+# 1.0.14 + signingConfigs da keystore fixa). Por isso o repositório só
 # precisa dos arquivos da raiz + src/ + .github/ + tools/ — dá para subir
 # tudo pelo upload web do GitHub, arquivo por arquivo.
 
@@ -49,21 +49,32 @@ jobs:
           npx cap add android
           node tools/patch-android.js
 
+      - name: Sincronizar Capacitor (copia a dist para o projeto Android)
+        run: npx cap sync
+
       # Ícone do launcher: substitui os ícones padrão do Capacitor pelos
       # gerados a partir do ícone escuro aprovado (marca branca sobre
-      # gradiente azul-marinho). Inclui o ícone adaptativo (foreground +
-      # background) em mipmap-xxxhdpi.
+      # gradiente azul-marinho). DEPOIS do `npx cap sync`: o sync pode
+      # sobrescrever recursos do projeto Android, então o ícone só é
+      # aplicado depois dele.
+      #
+      # Atenção: o ícone adaptativo do Android usa, por densidade, o
+      # foreground `@mipmap/ic_launcher_foreground` + a cor de fundo
+      # `ic_launcher_background`. Na 1.0.13 o foreground/background só
+      # eram copiados em xxxhdpi e o fundo continuava #FFFFFF (padrão do
+      # Capacitor) — nas demais densidades ficava o foreground padrão do
+      # Capacitor (glifo azul-claro sobre transparente) e o ícone não
+      # mudava na tela inicial. Por isso aqui: foreground + background
+      # em TODAS as densidades, e o fundo vira #04122E (azul-marinho).
       - name: Aplicar ícone do launcher (escuro aprovado)
         run: |
           for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
             cp android-icons/mipmap-$d/ic_launcher.png android/app/src/main/res/mipmap-$d/ic_launcher.png
             cp android-icons/mipmap-$d/ic_launcher_round.png android/app/src/main/res/mipmap-$d/ic_launcher_round.png
+            cp android-icons/ic_launcher_foreground.png android/app/src/main/res/mipmap-$d/ic_launcher_foreground.png
+            cp android-icons/ic_launcher_background.png android/app/src/main/res/mipmap-$d/ic_launcher_background.png
           done
-          cp android-icons/ic_launcher_foreground.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
-          cp android-icons/ic_launcher_background.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_background.png
-
-      - name: Sincronizar Capacitor (copia a dist para o projeto Android)
-        run: npx cap sync
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<resources>' '    <color name="ic_launcher_background">#04122E</color>' '</resources>' > android/app/src/main/res/values/ic_launcher_background.xml
 
       # JDK 21 (não 17): o projeto Capacitor Android exige Java 21 —
       # com JDK 17 o Gradle falhava em 1m05s com
@@ -156,6 +167,6 @@ jobs:
       - name: Publicar o APK
         uses: actions/upload-artifact@v4
         with:
-          name: Orbita-1.0.13-apk
+          name: Orbita-1.0.14-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
