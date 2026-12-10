@@ -521,7 +521,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.13'
+const APP_VERSION = '1.0.14'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
