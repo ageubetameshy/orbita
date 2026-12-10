@@ -4,7 +4,7 @@
 // Por que existe: o projeto versionado NÃO inclui a pasta android/ (ela é
 // gerada no GitHub Actions). O build.gradle gerado vem com versionCode 1,
 // versionName "1.0" e sem signingConfigs — sem este patch o APK sairia sem
-// assinatura fixa e com versão errada, e não instalaria por cima do 1.0.7.
+// assinatura fixa e com versão errada, e não instalaria por cima do 1.0.13.
 //
 // Uso: node tools/patch-android.js
 // Idempotente: se o arquivo já estiver corrigido, não muda nada.
@@ -61,11 +61,11 @@ if (!src.includes('signingConfigs {')) {
   );
 }
 
-// 3. Versão do app (a mesma da keystore fixa, para atualizar por cima do 1.0.7).
+// 3. Versão do app (a mesma da keystore fixa, para atualizar por cima do 1.0.13).
 // Regex (não valor fixo): se o android/ for gerado do zero vem 1 / "1.0"; se
-// for um android/ reaproveitado de versão anterior, também sobe para 13 / 1.0.13.
-src = src.replace(/versionCode \d+/, 'versionCode 13');
-src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.13"');
+// for um android/ reaproveitado de versão anterior, também sobe para 14 / 1.0.14.
+src = src.replace(/versionCode \d+/, 'versionCode 14');
+src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.14"');
 
 // 4. Usar a signingConfig release no buildType release.
 if (!src.includes('signingConfig signingConfigs.release')) {
@@ -80,4 +80,24 @@ if (!src.includes('signingConfig signingConfigs.release')) {
 }
 
 writeFileSync(FILE, src);
-console.log('patch-android: android/app/build.gradle atualizado (versionCode 13, versionName 1.0.13, signingConfigs release).');
+console.log('patch-android: android/app/build.gradle atualizado (versionCode 14, versionName 1.0.14, signingConfigs release).');
+
+// 5. Desligar o backup automático do Android no AndroidManifest.
+// O manifest gerado pelo Capacitor vem com android:allowBackup="true": ao
+// desinstalar e instalar de novo, o Android restaura os dados do app
+// (incluindo a empresa já configurada) e o app abre direto no Hoje, sem
+// passar pela tela inicial "Sua empresa". Com allowBackup="false" nada é
+// restaurado: na primeira abertura não há empresa
+// (DEFAULT_SETTINGS.companyName é vazio) e a tela de configuração aparece.
+// Idempotente: se já estiver false, não muda nada.
+const MANIFEST = 'android/app/src/main/AndroidManifest.xml';
+let manifest = readFileSync(MANIFEST, 'utf8');
+if (manifest.includes('android:allowBackup="true"')) {
+  manifest = manifest.replace('android:allowBackup="true"', 'android:allowBackup="false"');
+  writeFileSync(MANIFEST, manifest);
+  console.log('patch-android: AndroidManifest atualizado (allowBackup=false).');
+} else if (!manifest.includes('android:allowBackup="false"')) {
+  throw new Error('patch-android: não achei android:allowBackup em ' + MANIFEST);
+} else {
+  console.log('patch-android: AndroidManifest já estava com allowBackup=false.');
+}
