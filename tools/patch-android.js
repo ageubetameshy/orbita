@@ -101,34 +101,3 @@ if (manifest.includes('android:allowBackup="true"')) {
 } else {
   console.log('patch-android: AndroidManifest já estava com allowBackup=false.');
 }
-
-// 6. Filtro de intent para o retorno do login com Google (backup no Drive).
-// O login abre no navegador do sistema e o Google volta para o app pelo
-// endereço com o esquema reverso do Client ID Android
-// (com.googleusercontent.apps.257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4:/oauth2redirect);
-// sem este filtro o Android não entrega o retorno ao app e o login nunca
-// conclui. O MainActivity já é singleTask (padrão do Capacitor), então o
-// retorno chega por onNewIntent e o plugin @capacitor/app emite
-// "appUrlOpen". Idempotente: se o filtro já existir, não muda nada.
-const OAUTH_FILTER = `            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="com.googleusercontent.apps.257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4" />
-            </intent-filter>
-`;
-if (!manifest.includes('android:scheme="com.googleusercontent.apps.257791553870-2kfi9p5kgp6ehhq3lk8ttrerc790uvs4"')) {
-  const launcherFilter = `            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-`;
-  if (!manifest.includes(launcherFilter)) {
-    throw new Error('patch-android: não achei o intent-filter do launcher em ' + MANIFEST);
-  }
-  manifest = manifest.replace(launcherFilter, launcherFilter + OAUTH_FILTER);
-  writeFileSync(MANIFEST, manifest);
-  console.log('patch-android: AndroidManifest atualizado (filtro de intent do login Google).');
-} else {
-  console.log('patch-android: AndroidManifest já tinha o filtro de intent do login Google.');
-}
