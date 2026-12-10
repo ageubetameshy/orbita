@@ -61,11 +61,11 @@ if (!src.includes('signingConfigs {')) {
   );
 }
 
-// 3. Versão do app (a mesma da keystore fixa, para atualizar por cima do 1.0.13).
+// 3. Versão do app (a mesma da keystore fixa, para atualizar por cima do 1.0.17).
 // Regex (não valor fixo): se o android/ for gerado do zero vem 1 / "1.0"; se
-// for um android/ reaproveitado de versão anterior, também sobe para 17 / 1.0.17.
-src = src.replace(/versionCode \d+/, 'versionCode 17');
-src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.17"');
+// for um android/ reaproveitado de versão anterior, também sobe para 18 / 1.0.18.
+src = src.replace(/versionCode \d+/, 'versionCode 18');
+src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.18"');
 
 // 4. Usar a signingConfig release no buildType release.
 if (!src.includes('signingConfig signingConfigs.release')) {
@@ -80,7 +80,7 @@ if (!src.includes('signingConfig signingConfigs.release')) {
 }
 
 writeFileSync(FILE, src);
-console.log('patch-android: android/app/build.gradle atualizado (versionCode 17, versionName 1.0.17, signingConfigs release).');
+console.log('patch-android: android/app/build.gradle atualizado (versionCode 18, versionName 1.0.18, signingConfigs release).');
 
 // 5. Desligar o backup automático do Android no AndroidManifest.
 // O manifest gerado pelo Capacitor vem com android:allowBackup="true": ao
@@ -100,4 +100,34 @@ if (manifest.includes('android:allowBackup="true"')) {
   throw new Error('patch-android: não achei android:allowBackup em ' + MANIFEST);
 } else {
   console.log('patch-android: AndroidManifest já estava com allowBackup=false.');
+}
+
+// 6. Filtro de intent para o retorno do login com Google (backup no Drive).
+// O login abre no navegador do sistema e o Google volta para o app pelo
+// endereço com o esquema do pacote (com.ageu.punchin:/oauth2redirect); sem
+// este filtro o Android não entrega o retorno ao app e o login nunca
+// conclui. O MainActivity já é singleTask (padrão do Capacitor), então o
+// retorno chega por onNewIntent e o plugin @capacitor/app emite
+// "appUrlOpen". Idempotente: se o filtro já existir, não muda nada.
+const OAUTH_FILTER = `            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.ageu.punchin" />
+            </intent-filter>
+`;
+if (!manifest.includes('android:scheme="com.ageu.punchin"')) {
+  const launcherFilter = `            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+`;
+  if (!manifest.includes(launcherFilter)) {
+    throw new Error('patch-android: não achei o intent-filter do launcher em ' + MANIFEST);
+  }
+  manifest = manifest.replace(launcherFilter, launcherFilter + OAUTH_FILTER);
+  writeFileSync(MANIFEST, manifest);
+  console.log('patch-android: AndroidManifest atualizado (filtro de intent do login Google).');
+} else {
+  console.log('patch-android: AndroidManifest já tinha o filtro de intent do login Google.');
 }
