@@ -4,6 +4,11 @@ import { Capacitor } from '@capacitor/core'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import {
+  cloudBackupFileName, downloadLatestBackupFromDrive, getDriveEmail, isDriveConfigured,
+  isDriveSignedIn, loadDriveMeta, saveDriveMeta, signInDrive, signOutDrive,
+  uploadBackupToDrive,
+} from './drive'
+import {
   addDays, calcDay, countsForBalance, dateKey, DEFAULT_SETTINGS, diffDays, dotColor,
   expectedMinutes, fmtHHMM, fmtLongDate, fmtMinutes, fmtShortDate, isBeforeCountStart, isFolga, MARK_LABEL,
   nextPunchType, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, suggestions, toMinutes,
@@ -538,7 +543,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.17'
+const APP_VERSION = '1.0.18'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -568,7 +573,7 @@ function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onB
 /** Política de Privacidade do Órbita — texto completo, em português, conforme
  * a LGPD (Lei 13.709/2018). Base: pesquisa em
  * research_notes/politica-privacidade-orbita-20261209-2045/report.md e a
- * estrutura da política do Punch In. Última atualização: 9 de dezembro de 2026.
+ * estrutura da política do Punch In. Última atualização: 10 de dezembro de 2026.
  * Não é parecer jurídico; as bases legais devem ser conferidas por advogado. */
 function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
   return (
@@ -579,7 +584,7 @@ function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
         <span style={{ width: 44 }} />
       </div>
       <div className="privacidade">
-        <p className="muted">Órbita — controle de ponto. Última atualização: 9 de dezembro de 2026.</p>
+        <p className="muted">Órbita — controle de ponto. Última atualização: 10 de dezembro de 2026.</p>
         <h3>Resumo</h3>
         <p>O Órbita é um aplicativo de controle de ponto de uso pessoal. Ele não tem conta nem cadastro, não mostra anúncios, não vende dados e não compartilha os seus registros com terceiros. Quem manda nos seus dados é você: é você quem cria, edita, exporta e apaga os registros.</p>
         <h3>1. Quem é o responsável pelos dados</h3>
@@ -604,6 +609,7 @@ function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
         <p>O Órbita não compartilha os seus registros com ninguém, não vende dados, não usa os seus dados para publicidade e não envia dados para serviços de anúncios ou de análise. A única saída dos dados é a exportação que você mesmo faz (backup JSON ou relatório).</p>
         <h3>8. Backup e exportação</h3>
         <p>Você pode exportar um backup em JSON com tudo — configurações, batidas, marcações e fotos — e importá-lo depois para restaurar os dados. Os relatórios em Excel e CSV são só para abrir e conferir; não servem como backup. Guardar o arquivo do backup é responsabilidade sua. Se você guardar o backup numa nuvem (Google Drive, iCloud ou outra), ele passa a seguir a política de privacidade desse serviço.</p>
+        <p><b>Backup no Google Drive (opcional):</b> se você tocar em “Salvar no Google Drive”, o Órbita pede para você entrar com a sua conta Google e envia uma cópia do backup em JSON para uma pasta reservada ao aplicativo no seu próprio Google Drive. Só você decide quando salvar ou restaurar; o desenvolvedor não tem acesso a esse backup. A conta Google usada e os dados guardados no Drive passam a seguir a política de privacidade do Google. Você pode desconectar a conta a qualquer momento no aplicativo; desconectar não apaga o backup que já está no seu Drive — para apagá-lo, exclua o arquivo no Google Drive.</p>
         <h3>9. Transferência internacional</h3>
         <p>O Órbita não envia os seus dados para outros países: não há servidor, nuvem própria, anúncios nem serviço de terceiros recebendo os registros. Se você guardar o seu backup numa nuvem com servidores fora do Brasil, essa transferência é uma escolha sua, feita por você.</p>
         <h3>10. Segurança</h3>
@@ -1455,6 +1461,7 @@ function RelatorioScreen({ store }: { store: Store }) {
 // ---------------------------------------------------------------------------
 function AjustesScreen({
   store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout, onPanelChange, onBack,
+  onBuildBackupText, onApplyBackupText,
 }: {
   store: Store
   onEditSettings: () => void
@@ -1465,12 +1472,24 @@ function AjustesScreen({
   onAbout: () => void
   onPanelChange?: (panel: 'none' | 'backup' | 'apagar' | 'tutorial') => void
   onBack: () => void
+  /** Monta o texto do backup JSON (mesmo do export local). */
+  onBuildBackupText: () => Promise<string>
+  /** Valida e aplica um texto de backup JSON, com confirmação. */
+  onApplyBackupText: (text: string) => Promise<'applied' | 'cancelled' | 'invalid'>
 }) {
   const [panel, setPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
   const [confirmClear, setConfirmClear] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
   const [exporting, setExporting] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  // Backup na nuvem: o e-mail vem da sessão em memória (drive.ts); a data
+  // do último backup vem do que ficou guardado no aparelho. Ao fechar o
+  // app a sessão some e é preciso conectar de novo — só e-mail e data
+  // ficam guardados, nunca o token.
+  const [cloudEmail, setCloudEmail] = useState<string | null>(() => getDriveEmail())
+  const [cloudLastBackup, setCloudLastBackup] = useState<string | null>(() => loadDriveMeta().lastBackupAt)
+  const [cloudMsg, setCloudMsg] = useState('')
+  const [cloudBusy, setCloudBusy] = useState<'connect' | 'save' | 'restore' | 'disconnect' | null>(null)
   // Avisa o App quando um painel abre/fecha: com painel aberto (Backup,
   // Apagar ou tutorial), o App esconde a barra superior global e a navegação
   // inferior, e o painel vira tela sozinha — uma só barra no topo, como
@@ -1498,6 +1517,85 @@ function AjustesScreen({
     }
   }
 
+  /** Data/hora do último backup na nuvem, no formato do aparelho. */
+  function fmtCloudDate(iso: string): string {
+    return new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+  }
+
+  function cloudErrorMessage(e: unknown): string {
+    return e instanceof Error ? e.message : 'Não foi possível concluir. Tente de novo.'
+  }
+
+  async function doCloudConnect() {
+    setCloudBusy('connect')
+    setCloudMsg('')
+    try {
+      const email = await signInDrive()
+      setCloudEmail(email)
+      saveDriveMeta({ email, lastBackupAt: loadDriveMeta().lastBackupAt })
+      setCloudMsg(`Conta Google conectada: ${email}.`)
+    } catch (e) {
+      setCloudMsg(cloudErrorMessage(e))
+    } finally {
+      setCloudBusy(null)
+    }
+  }
+
+  async function doCloudSave() {
+    setCloudBusy('save')
+    setCloudMsg('')
+    try {
+      if (!isDriveSignedIn()) {
+        setCloudMsg('Conecte sua conta Google primeiro.')
+        return
+      }
+      const text = await onBuildBackupText()
+      const r = await uploadBackupToDrive(cloudBackupFileName(), text)
+      setCloudLastBackup(r.modifiedTime)
+      const meta = loadDriveMeta()
+      saveDriveMeta({ ...meta, lastBackupAt: r.modifiedTime })
+      setCloudMsg(`Backup salvo no Google Drive em ${fmtCloudDate(r.modifiedTime)}.`)
+    } catch (e) {
+      setCloudMsg(cloudErrorMessage(e))
+    } finally {
+      setCloudBusy(null)
+    }
+  }
+
+  async function doCloudRestore() {
+    setCloudBusy('restore')
+    setCloudMsg('')
+    try {
+      if (!isDriveSignedIn()) {
+        setCloudMsg('Conecte sua conta Google primeiro.')
+        return
+      }
+      const found = await downloadLatestBackupFromDrive()
+      if (!found) {
+        setCloudMsg('Nenhum backup encontrado no Google Drive.')
+        return
+      }
+      const result = await onApplyBackupText(found.text)
+      if (result === 'applied') setCloudMsg(`Backup do Google Drive restaurado (de ${fmtCloudDate(found.modifiedTime)}).`)
+      else if (result === 'cancelled') setCloudMsg('Restauração cancelada — nada foi alterado.')
+      else setCloudMsg('O backup do Google Drive está inválido. Não foi restaurado.')
+    } catch (e) {
+      setCloudMsg(cloudErrorMessage(e))
+    } finally {
+      setCloudBusy(null)
+    }
+  }
+
+  async function doCloudDisconnect() {
+    setCloudBusy('disconnect')
+    setCloudMsg('')
+    await signOutDrive()
+    setCloudEmail(null)
+    const meta = loadDriveMeta()
+    saveDriveMeta({ email: null, lastBackupAt: meta.lastBackupAt })
+    setCloudMsg('Conta Google desconectada.')
+  }
+
   if (panel === 'tutorial') {
     return (
       <div>
@@ -1517,6 +1615,8 @@ function AjustesScreen({
           <p className="muted">Faça backup sempre antes de apagar os registros, antes de trocar de aparelho e de tempos em tempos, para não perder os seus registros. Guarde o arquivo num lugar seguro, como o Google Drive.</p>
           <h3>5. Backup não é relatório</h3>
           <p className="muted">O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup e não restaura os seus dados. Só o arquivo JSON restaura tudo.</p>
+          <h3>6. Backup na nuvem (Google Drive)</h3>
+          <p className="muted">Em Ajustes → Backup, na seção “Backup na nuvem (Google Drive)”, toque em “Conectar conta Google” e entre com a sua conta. Depois, “Salvar no Google Drive” guarda o backup na pasta reservada ao Órbita no seu Drive, e “Restaurar do Google Drive” traz de volta o backup mais recente — o aplicativo pede confirmação antes de substituir os dados. Cada pessoa usa o próprio Drive: o backup é seu, não do desenvolvedor. Ao fechar o aplicativo, a sessão com o Google termina e é preciso conectar de novo; desconectar não apaga o backup que já está no seu Drive.</p>
           <button className="btn" style={{ width: '100%' }} onClick={() => setPanel('backup')}>Voltar para o Backup</button>
         </div>
       </div>
@@ -1555,6 +1655,26 @@ function AjustesScreen({
           {exportMsg && <p className="muted">{exportMsg}</p>}
           <button className="btn block" onClick={() => fileRef.current?.click()}>Importar backup JSON<small>Substitui os dados atuais — pede confirmação.</small></button>
           <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void onImportJson(f); e.target.value = '' }} />
+        </div>
+        <p className="sectionlabel">Backup na nuvem (Google Drive)</p>
+        <div className="card">
+          <p className="muted">Salve o backup na pasta reservada ao Órbita no seu Google Drive e restaure em outro aparelho com a sua conta. Cada pessoa usa o próprio Drive — o backup é seu, não do desenvolvedor.</p>
+          {!isDriveConfigured() ? (
+            <p className="muted">O login com Google ainda não foi configurado neste aplicativo. Depois do cadastro no Google Cloud, este espaço passa a funcionar.</p>
+          ) : (
+            <>
+              <p className="muted">{cloudEmail ? `Conectado como ${cloudEmail}.` : 'Nenhuma conta conectada.'}</p>
+              {cloudLastBackup && <p className="muted">Último backup na nuvem: {fmtCloudDate(cloudLastBackup)}</p>}
+              {cloudEmail ? (
+                <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? 'Desconectando…' : 'Desconectar'}</button>
+              ) : (
+                <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? 'Conectando…' : 'Conectar conta Google'}<small>Abre o login do Google no navegador do celular.</small></button>
+              )}
+              <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? 'Salvando…' : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
+              <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? 'Restaurando…' : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
+              {cloudMsg && <p className="muted">{cloudMsg}</p>}
+            </>
+          )}
         </div>
         <p className="sectionlabel">Relatório</p>
         <div className="card">
@@ -1604,7 +1724,7 @@ function AjustesScreen({
       </button>
       <button className="ajrow" onClick={() => setPanel('backup')}>
         <span className="ajicon purple"><DownloadIcon size={20} /></span>
-        <span className="ajinfo"><b>Backup</b><span>Backup JSON completo (com fotos) e relatório em Excel</span></span>
+        <span className="ajinfo"><b>Backup</b><span>Backup JSON completo (com fotos), backup no Google Drive e relatório em Excel</span></span>
         <span className="ajchev"><ChevronRightIcon size={20} /></span>
       </button>
       <button className="ajrow" onClick={() => setPanel('apagar')}>
@@ -1647,15 +1767,10 @@ export default function App() {
 
   function update(fn: (s: Store) => Store) { setStore((prev) => fn(prev)) }
 
-  /** Exporta o backup JSON e verifica que ele é JSON válido antes de salvar:
-   * monta {app: 'orbita', version: 3, exportedAt, settings, punches, marks}
-   * com as fotos em base64 e faz JSON.parse do texto gerado. O salvamento
-   * em si é saveBackupText(): no app nativo grava em
-   * Documentos/Backup_Orbita e abre o compartilhar (Filesystem + Share);
-   * na web, seletor de pasta/arquivo e, por último, download comum.
-   * Cancelar o seletor / o compartilhar não é erro (ExportCancelledError).
-   * O modo usado é devolvido para a tela mostrar ao usuário. */
-  async function exportJson(): Promise<{ mode: string; fileName: string }> {
+  /** Monta o texto do backup JSON (o mesmo do backup local) e verifica que
+   * é JSON válido antes de devolver. Usado pelo export local e pelo envio
+   * ao Google Drive — é sempre o mesmo formato. */
+  async function buildBackupJsonText(): Promise<string> {
     // Normaliza as fotos antes de montar o JSON: foto guardada como URL é
     // lida (fetch, com fallback via canvas) e vira base64; foto que não pode
     // ser lida segue com o valor original — nunca derruba a exportação.
@@ -1669,28 +1784,52 @@ export default function App() {
     if (check.app !== 'orbita' || check.version !== 3 || !check.settings || !Array.isArray(check.punches) || !Array.isArray(check.marks)) {
       throw new Error('backup inválido')
     }
+    return text
+  }
+
+  /** Exporta o backup JSON e verifica que ele é JSON válido antes de salvar:
+   * monta {app: 'orbita', version: 3, exportedAt, settings, punches, marks}
+   * com as fotos em base64 e faz JSON.parse do texto gerado. O salvamento
+   * em si é saveBackupText(): no app nativo grava em
+   * Documentos/Backup_Orbita e abre o compartilhar (Filesystem + Share);
+   * na web, seletor de pasta/arquivo e, por último, download comum.
+   * Cancelar o seletor / o compartilhar não é erro (ExportCancelledError).
+   * O modo usado é devolvido para a tela mostrar ao usuário. */
+  async function exportJson(): Promise<{ mode: string; fileName: string }> {
+    const text = await buildBackupJsonText()
     return saveBackupText(backupFileName(), text)
   }
 
-  async function importJson(file: File) {
+  /** Valida um texto de backup JSON e, com confirmação, substitui os dados
+   * atuais por ele. Usado pelo import local e pela restauração do Google
+   * Drive — a confirmação é a mesma nos dois. Devolve 'applied' quando
+   * aplicou, 'cancelled' quando o usuário desistiu na confirmação e
+   * 'invalid' quando o texto não é um backup do Órbita. */
+  async function applyBackupJsonText(text: string): Promise<'applied' | 'cancelled' | 'invalid'> {
     try {
-      const raw = JSON.parse(await file.text()) as Record<string, unknown>
-      if (!raw || typeof raw !== 'object') throw new Error('formato')
+      const raw = JSON.parse(text) as Record<string, unknown>
+      if (!raw || typeof raw !== 'object') return 'invalid'
       // Formato novo (v3, igual à plataforma): {app, version, settings, punches, marks}.
       // Formato antigo (v1): o próprio store espalhado na raiz {settings, punches, marks}.
-      const data = (raw.app === 'orbita' ? raw : raw) as unknown as Store
-      if (!Array.isArray(data.punches)) throw new Error('formato')
-      if (!window.confirm('Importar este backup substitui todos os dados atuais. Continuar?')) return
+      const data = raw as unknown as Store
+      if (!Array.isArray(data.punches)) return 'invalid'
+      if (!window.confirm('Importar este backup substitui todos os dados atuais. Continuar?')) return 'cancelled'
       setStore({
         settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
         punches: data.punches,
         marks: Array.isArray(data.marks) ? data.marks : [],
       })
       setTab('hoje')
-      alert('Backup JSON importado com tudo, incluindo as fotos.')
+      return 'applied'
     } catch {
-      alert('Não foi possível importar este arquivo. Verifique se é um backup JSON do Órbita.')
+      return 'invalid'
     }
+  }
+
+  async function importJson(file: File) {
+    const result = await applyBackupJsonText(await file.text())
+    if (result === 'applied') alert('Backup JSON importado com tudo, incluindo as fotos.')
+    else if (result === 'invalid') alert('Não foi possível importar este arquivo. Verifique se é um backup JSON do Órbita.')
   }
 
   function exportExcelReport() {
@@ -1800,6 +1939,8 @@ export default function App() {
           onExportJson={exportJson}
           onImportJson={(f) => void importJson(f)}
           onExportExcel={exportExcelReport}
+          onBuildBackupText={buildBackupJsonText}
+          onApplyBackupText={applyBackupJsonText}
           onAbout={() => setScreen('sobre')}
           onBack={() => setTab('hoje')}
         />
