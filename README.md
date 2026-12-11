@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.20,
-versionCode 20). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.21,
+versionCode 21). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.20 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.21 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,10 +76,10 @@ isso o APK 1.0.20 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.20-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.21-apk**
    (`app-release.apk`).
 
-## Backup no Google Drive (1.0.20)
+## Backup no Google Drive (1.0.19)
 
 Em Ajustes → Backup, a seção “Backup na nuvem (Google Drive)” salva o
 backup JSON na pasta oculta appDataFolder do Google Drive da própria
@@ -98,7 +98,7 @@ por isso o token devolvido inclui
 Google (@codetrix-studio / fork @WMOH-DEV) NÃO serve para o Drive: o
 token que ele devolve no Android tem só os escopos "profile email" e as
 chamadas ao Drive voltam 403. O fluxo PKCE no navegador, usado na 1.0.18,
-foi substituído pelo login nativo na 1.0.20: o esquema do pacote como
+foi substituído pelo login nativo na 1.0.19: o esquema do pacote como
 endereço de retorno era recusado pelo Google com "Erro 400:
 invalid_request" (testado em 10/12/2026). Tokens ficam só em memória — ao
 fechar o app, é preciso conectar de novo; no aparelho só ficam o e-mail e
@@ -119,6 +119,15 @@ Cadastro no Google Cloud já feito (2026-12-10) e em produção:
 Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
+
+## Novidades da 1.0.21
+
+- **Reconexão automática ao Drive:** ao abrir o app, ele reconecta sozinho à conta Google guardada, sem abrir o seletor de contas — a tela de Backup já abre conectada.
+- **Backup automático (só com o app aberto):** em Ajustes → Backup, escolha Desativado, Diariamente, Semanalmente ou Mensalmente. Com o app aberto, o Órbita salva sozinho no Drive no intervalo escolhido e mostra o status na barra superior, entre o logo e o menu (girando + "Fazendo backup…", ✔ verde + "Backup feito às …", ou X vermelho + "Falha no backup" com ℹ para ver o erro). Não há serviço em segundo plano com o app fechado nesta versão.
+- **Lembrete de backup:** se o Drive não estiver conectado e o automático estiver desligado, o app mostra um popup na tela Hoje (no máximo 3 vezes por semana) com "Ir ao backup" e "Cancelar".
+- **Boas-vindas:** seta de Voltar na tela "Restaurar um backup?" e na "Sua empresa" (primeira abertura), e um "Pular" discreto na restauração. A tela "Restaurando backup…" ganhou um ícone animado de carregamento.
+- **Ajustes:** "Configurar carga horária" saiu do menu de 3 traços (continua em Ajustes) e os 4 ícones das linhas de Ajustes ficaram com fundo azul #0B5ED7.
+- **Tutorial "Como usar o backup"** reorganizado na ordem da aba Backup de hoje, com a seção nova do backup automático.
 
 ## Como publicar no GitHub Pages
 
