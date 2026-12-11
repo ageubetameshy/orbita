@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.26,
-versionCode 26). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.27,
+versionCode 27). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.26 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.27 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,7 +76,7 @@ isso o APK 1.0.26 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.26-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.27-apk**
    (`app-release.apk`).
 
 ## Backup no Google Drive (1.0.19)
@@ -119,6 +119,10 @@ Cadastro no Google Cloud já feito (2026-12-10) e em produção:
 Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
+
+## Novidades da 1.0.27
+
+- **Limite mínimo de hora extra por dia:** nova chavinha em "Sua empresa", logo abaixo da tolerância. Desligada, fica o padrão, sem limite (como antes). Ligada, aparece o campo para configurar o tempo mínimo, começando em 0:00 — cada empresa coloca o limite dela (o campo aceita de 0:00 a 2:00). A regra vale para o extra total do dia: se o extra for igual ou maior que o limite, conta tudo; se ficar abaixo, vira zero. Exemplo com 30 min: entrar 5:31 (29 min antes) não gera nada; entrar 5:30 (30 min) gera 30 min; entrar 5:29 (31 min) gera 31 min. O saldo negativo não muda, e a tela do dia avisa quando um extra foi descartado pelo limite ("X min de extra não contados (abaixo do limite de Y min)").
 
 ## Novidades da 1.0.26
 
