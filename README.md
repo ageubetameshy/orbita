@@ -120,6 +120,13 @@ Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
 
+## Novidades da 1.0.28
+
+- **Novo layout da tela "Sua empresa":** a tela agora é organizada em 4 blocos — **Identificação** (nome, cargo e escala), **Seu horário** (carga, dia de referência, horários e intervalo), **Regras do dia** (tolerância e limite mínimo de hora extra) e **Começo** (contagem e saldo inicial). Cada bloco tem uma frase simples explicando o que é. O primeiro bloco se chama "Identificação" para não repetir o título da tela ("Sua empresa").
+- **Saldo inicial escondido:** quem começa sem saldo anterior nem vê essa parte — ela fica atrás de "Tenho saldo anterior?", que só abre ao tocar, mostrando a explicação e os botões Positivo/Negativo ("Positivo = horas a seu favor. Negativo = horas que você deve.").
+- **Resumo do dia:** em "Seu horário", o app mostra a conta do dia com os valores digitados (ex.: "06:00 às 18:00, menos 1h de intervalo = 11:00 trabalhados por dia.") e avisa em âmbar quando a conta não fecha com a carga, sugerindo o ajuste (carga para 11:00 ou saída para 19:00). É só exibição — nada muda sozinho.
+- **Rótulos mais claros e Salvar fixo:** "Intervalo previsto" virou "Início do intervalo" e "Intervalo (min)" virou "Duração do intervalo (min)". O botão Salvar fica fixo no rodapé da tela, sempre visível. Nenhum campo foi removido e nenhum padrão mudou.
+
 ## Novidades da 1.0.27
 
 - **Limite mínimo de hora extra por dia:** nova chavinha em "Sua empresa", logo abaixo da tolerância. Desligada, fica o padrão, sem limite (como antes). Ligada, aparece o campo para configurar o tempo mínimo, começando em 0:00 — cada empresa coloca o limite dela (o campo aceita de 0:00 a 2:00). A regra vale para o extra total do dia: se o extra for igual ou maior que o limite, conta tudo; se ficar abaixo, vira zero. Exemplo com 30 min: entrar 5:31 (29 min antes) não gera nada; entrar 5:30 (30 min) gera 30 min; entrar 5:29 (31 min) gera 31 min. O saldo negativo não muda, e a tela do dia avisa quando um extra foi descartado pelo limite ("X min de extra não contados (abaixo do limite de Y min)").
