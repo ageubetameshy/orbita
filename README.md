@@ -120,6 +120,13 @@ Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
 
+## Novidades da 1.0.30
+
+- **Plantão em andamento não conta mais hora extra (A0):** enquanto não há saída, o trabalhado aparece como provisório ("Trabalhado · provisório") e o saldo do dia, as horas extras e o descartado ficam em 0:00 — a extra só nasce quando a saída é batida. O mesmo dia mostra os mesmos valores em Hoje, Calendário, Relatório, CSV e Excel. O caso do print (entrada 06:00 às 17:50, sem saída) agora mostra 11:50 provisórios e 0:00 de extra.
+- **Carga líquida na 12x36 (A1):** a carga guardada passa a ser a líquida (11:00) e o período do plantão (12:00) fica guardado separado. Um plantão 06:00–18:00 com intervalo batido fecha em zero — antes debitava −1:00 por plantão. Quem já tinha a carga em 12:00 é migrado sozinho na abertura (período 12:00, líquida 11:00); quem já tinha ajustado para 11:00 continua igual. O padrão ao trocar para a 12x36 passa a ser 11:00 líquidas, período 12:00. O aviso "A carga não fecha" e o resumo do dia passam a comparar com a carga líquida.
+- **Aviso de intervalo não batido:** dia fechado sem batida de intervalo mostra "Intervalo não batido — confira se tirou o intervalo antes de fechar o dia."; no dia em andamento, "Intervalo ainda não batido." O intervalo continua sem ser descontado nem presumido — o tratamento definitivo dele fica para uma próxima versão.
+- **Bateria de testes ampliada:** 199 casos (185 anteriores + 14 novos da Fase 1), todos passando, incluindo o caso do print, a migração da carga 12:00 → 11:00 e o limite mínimo 29 → 0, 30 → 30, 31 → 31.
+
 ## Novidades da 1.0.29
 
 - **Correção do preenchimento da 5x2:** ao voltar para uma escala já visitada no mesmo formulário, o app restaurava a carga guardada mesmo quando ela era o padrão antigo — agora só restaura se a carga foi digitada como personalizada; se era padrão, preenche sempre o padrão vigente da data (EC 141/2026). A carga personalizada digitada continua sendo lembrada ao trocar de escala.
