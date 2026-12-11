@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.25,
-versionCode 24). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.26,
+versionCode 26). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.25 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.26 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,7 +76,7 @@ isso o APK 1.0.25 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.25-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.26-apk**
    (`app-release.apk`).
 
 ## Backup no Google Drive (1.0.19)
@@ -119,6 +119,13 @@ Cadastro no Google Cloud já feito (2026-12-10) e em produção:
 Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
+
+## Novidades da 1.0.26
+
+- **Auditoria completa, 48 correções:** turno da meia-noite agora calcula (entrada 22:00 e saída 06:00 do dia seguinte contam 8:00 trabalhados num só dia, sem bolinha vermelha nos dois dias); importar backup JSON inválido é recusado e um registro corrompido não trava mais o app na abertura; o dia só conta como completo quando a última batida é a saída (só entrada + intervalo vira dia pendente, fora do banco); botão "Remover marcação" no dia, com confirmação, e aviso antes de marcar um dia que já tem batidas.
+- **Saldo único e tolerância:** Hoje, mês e relatório passam a usar a mesma regra — dia de trabalho passado sem batida debita a carga, trabalho na folga soma como extra no banco, dias futuros ficam fora de todos os totais. A tolerância de 10 min passa a valer de verdade: saldo dentro da tolerância conta como zero (o formulário já prometia isso).
+- **Campo de hora:** colar 0848 com o campo selecionado aplica o valor inteiro (8:48) em vez de corromper; backspace com 8:48 apaga o dígito das horas (vira 0:48); carga travada em no máximo 24:00; saldo inicial do banco aceita negativo (botão +/−) e até 99:59.
+- **Backup e resto:** backup automático dispara ao ser ligado durante a sessão; restauração do Drive procura um arquivo válido (não só o mais recente) e o upload tem uma só trava contra corrida; legenda do calendário reescrita (verde = dia registrado corretamente, mesmo com saldo negativo); Excel unificado em 3 abas com nome datado e CSV com escape; menus fecham ao tocar fora; aviso "a carga não fecha" cobre turno noturno; "Novo registro" avisa perda de dados ao voltar.
 
 ## Novidades da 1.0.25
 
