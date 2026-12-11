@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.24,
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.25,
 versionCode 24). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.24 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.25 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,7 +76,7 @@ isso o APK 1.0.24 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.24-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.25-apk**
    (`app-release.apk`).
 
 ## Backup no Google Drive (1.0.19)
@@ -119,6 +119,12 @@ Cadastro no Google Cloud já feito (2026-12-10) e em produção:
 Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
+
+## Novidades da 1.0.25
+
+- **Campo de carga horária corrigido:** o campo de digitação da direita para a esquerda lia o texto já formatado da tela e corrompia os dígitos — digitar 800 virava 12:00, 848 virava 12:48 e 720 virava 11:20 (só 1200, o exemplo do texto de ajuda, funcionava). Agora o campo guarda os dígitos digitados: 800 vira 8:00, 848 vira 8:48, 720 vira 7:20 e 1200 continua 12:00. A correção vale para todos os campos desse tipo (carga do dia, carga por dia da semana no Manual e saldo inicial do banco de horas).
+- **Troca de escala preenche a carga padrão:** ao trocar a escala, a carga do dia já vem com o valor padrão da nova escala (5x2 → 8:48, 6x1 → 7:20, 12x36 → 12:00). Antes, trocar de escala mantinha a carga da escala anterior (5x2 ficava com 12:00 da 12x36). Dá para editar depois.
+- **Cargas 5x2 e 6x1 por data (EC 141/2026):** o dia passa a usar a carga padrão em vigor na sua data — 5x2: 8:48 até 15/12/2026, 8:24 de 16/12/2026 a 15/12/2027 e 8:00 depois; 6x1: 7:20, 7:00 e 6:40 nas mesmas datas. A redução nunca é retroativa: dias anteriores continuam com a carga da época. Se você digitar uma carga diferente no formulário, ela vira personalizada e vale para todos os dias.
 
 ## Novidades da 1.0.24
 
