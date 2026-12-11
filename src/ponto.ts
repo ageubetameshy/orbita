@@ -33,6 +33,12 @@ export interface Settings {
   anchorDate: string | null
   /** Dia a partir do qual a contagem começa (AAAA-MM-DD) ou null. */
   countFrom: string | null
+  /** Backup automático no Google Drive: 'off' (desativado), 'daily'
+   * (diariamente), 'weekly' (semanalmente) ou 'monthly' (mensalmente).
+   * Só roda com o app aberto (1.0.21). Backup antigo sem o campo vale 'off'. */
+  autoBackup: 'off' | 'daily' | 'weekly' | 'monthly'
+  /** Data/hora ISO do último backup automático (ou null, se nunca houve). */
+  lastAutoBackupAt: string | null
 }
 
 export interface Punch {
@@ -69,6 +75,8 @@ export const DEFAULT_SETTINGS: Settings = {
   initialBalanceMinutes: 0,
   anchorDate: null,
   countFrom: null,
+  autoBackup: 'off',
+  lastAutoBackupAt: null,
 }
 
 export const PUNCH_LABEL: Record<PunchType, string> = {

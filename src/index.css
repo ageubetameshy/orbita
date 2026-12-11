@@ -225,3 +225,45 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 .reviewactions { display: flex; gap: 12px; align-items: stretch; }
 .reviewactions .btn { flex: none; margin: 0; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 20px; border-radius: 16px; font-size: 16px; }
 .reviewactions .punchbtn { flex: 1; margin-top: 0; font-size: 17px; padding: 18px 12px; }
+
+/* Ícone animado de carregamento (1.0.21): anel azul girando, só CSS, sem
+ * emoji e sem dependência nova. Usado na tela "Restaurando backup…" e nos
+ * botões ocupados da tela de Backup. */
+@keyframes spin { to { transform: rotate(360deg); } }
+.spinner { width: 48px; height: 48px; border-radius: 50%; border: 4px solid #cfe0f7; border-top-color: #0B5ED7; animation: spin 0.9s linear infinite; flex: none; }
+.spinner.small { width: 18px; height: 18px; border-width: 3px; }
+.spinner.inline { display: inline-block; vertical-align: -4px; margin-right: 6px; }
+/* Tela de carregamento centralizada (ex.: "Restaurando backup…"): o
+ * conteúdo fica no meio da tela, para a pessoa ver que o app não travou. */
+.loading-center { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: 55vh; gap: 12px; padding: 24px 0; }
+.loading-center h2 { margin: 0; }
+.loading-center p { margin: 0; }
+/* Botão de texto discreto (ex.: "Pular" na tela de restauração). */
+.linkbtn { background: none; border: none; color: var(--dim); font-weight: 700; font-size: 15px; text-decoration: underline; padding: 8px; }
+
+/* Indicador de status do backup automático (1.0.21): elemento INLINE da
+ * barra superior, ENTRE o logo/nome "Órbita" (esquerda) e o botão do menu
+ * (direita) — não é popup flutuante e não cobre o menu nem o conteúdo.
+ * Estados: fazendo (spinner + "Fazendo backup…"), feito (✔ verde num
+ * círculo só com contorno, sem fundo) e falha (X vermelho + "Falha no
+ * backup" + ℹ redondo clicável). Tudo em SVG inline — nada de emoji.
+ * Some sozinho ~5 s depois do sucesso; no erro, fica até o usuário
+ * dispensar (tocar no X ou fechar o diálogo de informação). */
+.topbar-status { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; }
+.topbar-status .toast-text { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar-status .toast-icon { flex: none; display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; }
+.topbar-status .toast-info { flex: none; width: 28px; height: 28px; border-radius: 50%; border: none; background: none; color: #0B5ED7; display: flex; align-items: center; justify-content: center; padding: 0; }
+.topbar-status .toast-x { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--dim); display: flex; align-items: center; justify-content: center; padding: 0; }
+/* Círculo só com contorno (sem fundo) para o ✔ verde do backup feito. */
+.status-ring { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--green); background: transparent; display: flex; align-items: center; justify-content: center; color: var(--green); flex: none; }
+.status-ring.small { width: 22px; height: 22px; }
+.status-ring.err { border-color: var(--red); color: var(--red); }
+
+/* Opções do backup automático (rádio, estilo WhatsApp): círculo com
+ * bolinha azul quando selecionado. */
+.radio-row { display: flex; align-items: center; gap: 12px; width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; text-align: left; font-weight: 600; }
+.radio-row.active { border-color: #0B5ED7; }
+.radio-circle { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #9a9a9a; display: flex; align-items: center; justify-content: center; flex: none; }
+.radio-row.active .radio-circle { border-color: #0B5ED7; }
+.radio-dot { width: 12px; height: 12px; border-radius: 50%; background: #0B5ED7; }
+.radio-row small { display: block; color: var(--dim); font-weight: 400; margin-top: 2px; }

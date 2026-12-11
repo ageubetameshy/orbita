@@ -8,7 +8,7 @@ import { Share } from '@capacitor/share'
 import {
   cloudBackupFileName, downloadLatestBackupFromDrive, getDriveEmail, isDriveConfigured,
   isDriveSignedIn, loadDriveMeta, saveDriveMeta, signInDrive, signOutDrive,
-  uploadBackupToDrive,
+  tryRestoreDriveSession, uploadBackupToDrive,
 } from './drive'
 import {
   addDays, calcDay, countsForBalance, dateKey, DEFAULT_SETTINGS, diffDays, dotColor,
@@ -60,6 +60,43 @@ function loadStore(): Store {
 
 function saveStore(s: Store) {
   localStorage.setItem(LS_KEY, JSON.stringify(s))
+}
+
+// ---------------------------------------------------------------------------
+// Lembrete de backup 3x por semana (1.0.21): quando o Drive não está
+// conectado e o automático está desligado, o app mostra um popup na tela
+// Hoje pedindo para fazer backup. Controle guardado no aparelho: semana
+// (segunda a domingo), quantas vezes já mostrou e em que dia mostrou.
+// Conectar ao Drive ou salvar um backup zera o contador.
+// ---------------------------------------------------------------------------
+const REMINDER_KEY = 'orbita-backup-reminder-v1'
+
+interface BackupReminderState { weekKey: string; count: number; lastShownDate: string | null }
+
+/** Chave da semana (AAAA-MM-DD da segunda-feira da semana atual). */
+function mondayKey(d = new Date()): string {
+  const dow = (d.getDay() + 6) % 7 // segunda = 0
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow)
+  return dateKey(monday)
+}
+
+function loadBackupReminder(): BackupReminderState {
+  try {
+    const raw = localStorage.getItem(REMINDER_KEY)
+    if (raw) {
+      const p = JSON.parse(raw) as BackupReminderState
+      if (p.weekKey === mondayKey()) return { weekKey: p.weekKey, count: p.count || 0, lastShownDate: p.lastShownDate ?? null }
+    }
+  } catch { /* começa zerado */ }
+  return { weekKey: mondayKey(), count: 0, lastShownDate: null }
+}
+
+function saveBackupReminder(s: BackupReminderState) {
+  localStorage.setItem(REMINDER_KEY, JSON.stringify(s))
+}
+
+function resetBackupReminder() {
+  saveBackupReminder({ weekKey: mondayKey(), count: 0, lastShownDate: null })
 }
 
 function download(filename: string, content: string, mime = 'application/json') {
@@ -496,9 +533,10 @@ function Menu({ label, items }: { label: string; items: { label: string; onClick
  * internas, aparecia um segundo ⋯ cortado por baixo do cabeçalho. */
 /** Barra superior: à esquerda, o tile escuro arredondado aprovado (marca
  * branca sobre gradiente azul-marinho) + "Órbita"; à direita, o menu
- * hambúrguer com o mesmo dropdown (Configurar carga horária / Sobre o
- * Órbita), abrindo alinhado à direita. */
-function TopBar({ onSettings, onAbout, onAjustes }: { onSettings: () => void; onAbout: () => void; onAjustes: () => void }) {
+ * hambúrguer com o mesmo dropdown (Ajustes / Sobre o Órbita), abrindo
+ * alinhado à direita. "Configurar carga horária" saiu do menu (1.0.21):
+ * já existe em Ajustes. */
+function TopBar({ onAbout, onAjustes, status }: { onAbout: () => void; onAjustes: () => void; status?: React.ReactNode }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="topbar">
@@ -506,12 +544,12 @@ function TopBar({ onSettings, onAbout, onAjustes }: { onSettings: () => void; on
         <img className="brandtile" src="./icone-escuro-arredondado.svg" alt="Logotipo Órbita" />
         <span className="brandname"><b>Órbita</b><small>controle de ponto</small></span>
       </div>
+      {status}
       <div className="menu">
         <button className="iconbtn menubtn" aria-label="Menu" onClick={() => setOpen((o) => !o)}><MenuIcon size={22} /></button>
         {open && (
           <div className="pop">
             <button onClick={() => { setOpen(false); onAjustes() }}><SlidersHorizontalIcon size={18} />Ajustes</button>
-            <button onClick={() => { setOpen(false); onSettings() }}>Configurar carga horária</button>
             <button onClick={() => { setOpen(false); onAbout() }}>Sobre o Órbita</button>
           </div>
         )}
@@ -576,7 +614,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.20'
+const APP_VERSION = '1.0.21'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -757,7 +795,7 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   return (
     <div className="app">
       <div className="topbar">
-        {firstRun ? <span style={{ width: 44 }} /> : <button className="iconbtn" aria-label="Voltar" onClick={goBack}><ArrowLeftIcon size={20} /></button>}
+        <button className="iconbtn" aria-label="Voltar" onClick={goBack}><ArrowLeftIcon size={20} /></button>
         <h1>Órbita</h1>
         <span style={{ width: 44 }} />
       </div>
@@ -927,7 +965,7 @@ function fmtRestoreDate(iso: string | null): string {
 }
 
 function RestoreScreen({
-  onNew, onRestored, onApplyBackupText,
+  onNew, onRestored, onApplyBackupText, onBack,
 }: {
   /** "Novo cadastro": vai para o formulário "Sua empresa". */
   onNew: () => void
@@ -936,6 +974,8 @@ function RestoreScreen({
   /** Aplica um texto de backup JSON SEM a confirmação de substituição
    * (primeira abertura não tem dados a perder). */
   onApplyBackupText: (text: string, opts?: { skipConfirm?: boolean }) => Promise<'applied' | 'cancelled' | 'invalid'>
+  /** Voltar para a tela de boas-vindas (etapa 1). */
+  onBack: () => void
 }) {
   const [phase, setPhase] = useState<'choose' | 'loading' | 'failed'>('choose')
   const [busy, setBusy] = useState<'drive' | 'json' | null>(null)
@@ -1016,7 +1056,8 @@ function RestoreScreen({
   return (
     <div className="app">
       <div className="topbar">
-        <div className="brand">
+        <button className="iconbtn" aria-label="Voltar para as boas-vindas" onClick={onBack}><ArrowLeftIcon size={20} /></button>
+        <div className="brand" style={{ flex: 1, justifyContent: 'center' }}>
           <img className="brandtile" src="./icone-escuro-arredondado.svg" alt="Logotipo Órbita" />
           <span className="brandname"><b>Órbita</b><small>controle de ponto</small></span>
         </div>
@@ -1027,10 +1068,12 @@ function RestoreScreen({
           <span className="step done" /><span className="step done" /><span className="step" />
         </div>
         {phase === 'loading' && (
-          <>
+          <div className="loading-center">
+            <span className="spinner" role="status" aria-label="Carregando" />
             <h2>Restaurando backup…</h2>
             <p className="muted">{busy === 'drive' ? 'Baixando o backup do Google Drive. Isso pode demorar alguns segundos.' : 'Lendo o arquivo do backup. Isso pode demorar alguns segundos.'}</p>
-          </>
+            <p className="muted small">Não feche o aplicativo.</p>
+          </div>
         )}
         {phase === 'failed' && (
           <>
@@ -1060,6 +1103,9 @@ function RestoreScreen({
                 <div><b>Importar backup JSON</b><span>Selecione o backup em seu dispositivo.</span></div>
               </button>
               <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void restoreFromFile(f); e.target.value = '' }} />
+            </div>
+            <div className="center">
+              <button className="linkbtn" type="button" onClick={onNew}>Pular</button>
             </div>
             <p className="muted small">Restaurar traz de volta a empresa, as batidas, as fotos e as marcações do backup.</p>
           </>
@@ -1734,7 +1780,7 @@ function RelatorioScreen({ store }: { store: Store }) {
 // ---------------------------------------------------------------------------
 function AjustesScreen({
   store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout, onPanelChange, onBack,
-  onBuildBackupText, onApplyBackupText,
+  onBuildBackupText, onApplyBackupText, onSettingsChange, onBackupDone, onAutoBackupCheck, requestedPanel, onRequestedPanelConsumed,
 }: {
   store: Store
   onEditSettings: () => void
@@ -1750,6 +1796,18 @@ function AjustesScreen({
   /** Valida e aplica um texto de backup JSON, com confirmação. Na primeira
    * abertura a confirmação é pulada (opts.skipConfirm) — não há dados a perder. */
   onApplyBackupText: (text: string, opts?: { skipConfirm?: boolean }) => Promise<'applied' | 'cancelled' | 'invalid'>
+  /** Troca as configurações (ex.: opção do backup automático). */
+  onSettingsChange: (s: Settings) => void
+  /** O usuário conectou ao Drive ou salvou um backup: zera o contador do
+   * lembrete de backup (o App decide o que fazer com isso). */
+  onBackupDone?: () => void
+  /** O painel Backup abriu: o App verifica se o backup automático está
+   * vencido e, se estiver, faz o upload sozinho. */
+  onAutoBackupCheck?: () => void
+  /** O App pediu para abrir um painel (ex.: o lembrete "Ir ao backup"). */
+  requestedPanel?: 'backup' | null
+  /** O painel pedido já foi aberto: o App pode limpar o pedido. */
+  onRequestedPanelConsumed?: () => void
 }) {
   const [panel, setPanel] = useState<'none' | 'backup' | 'apagar' | 'tutorial'>('none')
   const [confirmClear, setConfirmClear] = useState(false)
@@ -1764,6 +1822,11 @@ function AjustesScreen({
   const [cloudLastBackup, setCloudLastBackup] = useState<string | null>(() => loadDriveMeta().lastBackupAt)
   const [cloudMsg, setCloudMsg] = useState('')
   const [cloudBusy, setCloudBusy] = useState<'connect' | 'save' | 'restore' | 'disconnect' | null>(null)
+  // Última conta Google que já conectou neste aparelho (guardada no
+  // aparelho): mostrada quando a sessão não está ativa, para a pessoa
+  // saber qual conta reconectar com um toque.
+  const [lastDriveEmail, setLastDriveEmail] = useState<string | null>(() => loadDriveMeta().email)
+  const [cloudReconnecting, setCloudReconnecting] = useState(false)
   // Popup "Backup interno": mostra o conteúdo da antiga seção "Backup dos
   // dados" (exportar/importar JSON) sem ocupar a tela principal do Backup.
   const [showLocalBackup, setShowLocalBackup] = useState(false)
@@ -1773,6 +1836,33 @@ function AjustesScreen({
   // Sobre e Configurar carga horária. Sem isso, duas barras sticky se
   // sobrepunham ao rolar e cortavam o botão, como no vídeo do usuário.
   useEffect(() => { onPanelChange?.(panel) }, [panel, onPanelChange])
+
+  // O App pediu para abrir um painel (ex.: o lembrete "Ir ao backup"):
+  // abre e avisa que o pedido foi atendido, para não abrir de novo.
+  useEffect(() => {
+    if (requestedPanel) { setPanel(requestedPanel); onRequestedPanelConsumed?.() }
+  }, [requestedPanel]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Ao abrir o painel Backup, tenta reconectar ao Drive em silêncio (sem
+  // abrir o seletor de contas): quem já conectou antes volta conectado.
+  // Depois, o App verifica se o backup automático está vencido.
+  useEffect(() => {
+    if (panel !== 'backup') return
+    let cancelled = false
+    setLastDriveEmail(loadDriveMeta().email)
+    setCloudLastBackup(loadDriveMeta().lastBackupAt)
+    if (getDriveEmail()) return
+    setCloudReconnecting(true)
+    void tryRestoreDriveSession().then((ok) => {
+      if (cancelled) return
+      setCloudReconnecting(false)
+      if (ok) {
+        setCloudEmail(getDriveEmail())
+        setCloudLastBackup(loadDriveMeta().lastBackupAt)
+      }
+    })
+    onAutoBackupCheck?.()
+  }, [panel]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Botão voltar do Android: fecha o popup "Backup interno" e depois volta
   // do painel aberto para a lista de Ajustes (o App volta para Hoje quando
@@ -1793,6 +1883,7 @@ function AjustesScreen({
         : r.mode === 'compartilhar'
           ? `Backup salvo em Documentos/Backup_Orbita/${r.fileName}, com tudo, incluindo as fotos — use Compartilhar para guardar ou enviar o arquivo.`
           : `Backup JSON exportado como ${r.fileName}, com tudo, incluindo as fotos.`)
+      onBackupDone?.()
     } catch (e) {
       // Cancelar o seletor / fechar o compartilhar não é erro.
       setExportMsg(isExportCancelled(e)
@@ -1822,8 +1913,10 @@ function AjustesScreen({
     try {
       const email = await signInDrive()
       setCloudEmail(email)
+      setLastDriveEmail(email)
       saveDriveMeta({ email, lastBackupAt: loadDriveMeta().lastBackupAt })
       setCloudMsg(`Conta Google conectada: ${email}.`)
+      onBackupDone?.()
     } catch (e) {
       setCloudMsg(cloudErrorMessage(e))
     } finally {
@@ -1846,6 +1939,7 @@ function AjustesScreen({
       const meta = loadDriveMeta()
       saveDriveMeta({ ...meta, lastBackupAt: savedAt })
       setCloudMsg(`Backup salvo no Google Drive em ${fmtCloudDate(r.modifiedTime)}.`)
+      onBackupDone?.()
     } catch (e) {
       setCloudMsg(cloudErrorMessage(e))
     } finally {
@@ -1898,16 +1992,16 @@ function AjustesScreen({
         <div className="card">
           <h3 style={{ marginTop: 0 }}>1. O que o backup guarda</h3>
           <p className="muted">O backup em JSON guarda tudo: as configurações da empresa e da carga horária, todas as batidas (data, hora, tipo, tag, localização e descrição), as fotos das batidas e todas as marcações do dia. Ao importar, volta tudo exatamente como estava.</p>
-          <h3>2. Como exportar (fazer o backup)</h3>
-          <p className="muted">Em Ajustes → Backup, toque em “Backup interno” e depois em “Exportar backup JSON”. No aplicativo, o backup é salvo na pasta Documentos/Backup_Orbita do aparelho, com um nome como orbita-backup-2026-12-09.json, e abre a opção de compartilhar para você guardar ou enviar o arquivo. No navegador, abre um seletor para você escolher a pasta onde salvar: dentro dela, o Órbita cria sozinho uma subpasta chamada Backup_Orbita e guarda o arquivo lá. Se o seletor não aparecer, o arquivo é baixado com esse mesmo nome.</p>
-          <h3>3. Como importar (restaurar o backup)</h3>
-          <p className="muted">Em Ajustes → Backup, toque em “Backup interno” e depois em “Importar backup JSON” e escolha o arquivo do backup. Importar substitui todos os dados atuais — o aplicativo pede confirmação antes — e restaura tudo, incluindo as fotos.</p>
-          <h3>4. Quando fazer backup</h3>
-          <p className="muted">Faça backup sempre antes de apagar os registros, antes de trocar de aparelho e de tempos em tempos, para não perder os seus registros. Guarde o arquivo num lugar seguro, como o Google Drive.</p>
-          <h3>5. Backup não é relatório</h3>
+          <h3>2. Backup na nuvem (Google Drive)</h3>
+          <p className="muted">Em Ajustes → Backup, na seção “Backup na nuvem (Google Drive)”, toque em “Conectar conta Google” e escolha uma das contas Google do aparelho — é a mesma janelinha do WhatsApp, sem digitar e-mail nem senha. Na primeira vez, o Google pede para autorizar o acesso à pasta do Drive. Depois, “Salvar no Google Drive” guarda o backup na pasta reservada ao Órbita no seu Drive, e “Restaurar do Google Drive” traz de volta o backup mais recente — o aplicativo pede confirmação antes de substituir os dados. Cada pessoa usa o próprio Drive: o backup é seu, não do desenvolvedor. Quando você abre o aplicativo, ele reconecta sozinho à sua conta, sem pedir o login de novo; desconectar não apaga o backup que já está no seu Drive.</p>
+          <h3>3. Backup interno (exportar e importar JSON)</h3>
+          <p className="muted">Em Ajustes → Backup, toque em “Backup interno”. Para fazer o backup, toque em “Exportar backup JSON”: no aplicativo, o backup é salvo na pasta Documentos/Backup_Orbita do aparelho, com um nome como orbita-backup-2026-12-09.json, e abre a opção de compartilhar para você guardar ou enviar o arquivo. No navegador, abre um seletor para você escolher a pasta onde salvar: dentro dela, o Órbita cria sozinho uma subpasta chamada Backup_Orbita e guarda o arquivo lá. Se o seletor não aparecer, o arquivo é baixado com esse mesmo nome. Para restaurar, toque em “Importar backup JSON” e escolha o arquivo do backup. Importar substitui todos os dados atuais — o aplicativo pede confirmação antes — e restaura tudo, incluindo as fotos.</p>
+          <h3>4. Backup automático</h3>
+          <p className="muted">Em Ajustes → Backup, na seção “Backup automático”, escolha Desativado, Diariamente, Semanalmente ou Mensalmente. Com o aplicativo aberto, o Órbita salva o backup no Google Drive sozinho, no intervalo escolhido, sem você precisar tocar em nada. Precisa da conta Google conectada — se ela não estiver, o backup automático não acontece. Quando o backup automático termina, aparece um aviso no topo da tela, ao lado do logo do Órbita, confirmando que foi feito.</p>
+          <h3>5. Quando fazer backup</h3>
+          <p className="muted">Faça backup sempre antes de apagar os registros, antes de trocar de aparelho e de tempos em tempos, para não perder os seus registros. Guarde o arquivo num lugar seguro, como o Google Drive. Se o backup do Drive e o backup automático estiverem desativados, o Órbita mostra um lembrete algumas vezes por semana pedindo para você fazer backup.</p>
+          <h3>6. Backup não é relatório</h3>
           <p className="muted">O Excel (.xlsx) é só um relatório para abrir e conferir — ele não serve como backup e não restaura os seus dados. Só o arquivo JSON restaura tudo.</p>
-          <h3>6. Backup na nuvem (Google Drive)</h3>
-          <p className="muted">Em Ajustes → Backup, na seção “Backup na nuvem (Google Drive)”, toque em “Conectar conta Google” e escolha uma das contas Google do aparelho — é a mesma janelinha do WhatsApp, sem digitar e-mail nem senha. Na primeira vez, o Google pede para autorizar o acesso à pasta do Drive. Depois, “Salvar no Google Drive” guarda o backup na pasta reservada ao Órbita no seu Drive, e “Restaurar do Google Drive” traz de volta o backup mais recente — o aplicativo pede confirmação antes de substituir os dados. Cada pessoa usa o próprio Drive: o backup é seu, não do desenvolvedor. Ao fechar o aplicativo, a sessão com o Google termina e é preciso conectar de novo; desconectar não apaga o backup que já está no seu Drive.</p>
           <button className="btn" style={{ width: '100%' }} onClick={() => setPanel('backup')}>Voltar para o Backup</button>
         </div>
       </div>
@@ -1930,7 +2024,7 @@ function AjustesScreen({
         </div>
         <p className="sectionlabel">Ajuda</p>
         <div className="card">
-          <button className="btn block" onClick={() => setPanel('tutorial')}>Como usar o backup<small>Passo a passo de exportar, importar e quando fazer backup.</small></button>
+          <button className="btn block" onClick={() => setPanel('tutorial')}>Como usar o backup<small>Passo a passo de exportar, importar, backup automático e quando fazer backup.</small></button>
         </div>
         <p className="sectionlabel">Backup na nuvem (Google Drive)</p>
         <div className="card">
@@ -1939,17 +2033,36 @@ function AjustesScreen({
             <p className="muted">O login com Google ainda não foi configurado neste aplicativo. Depois do cadastro no Google Cloud, este espaço passa a funcionar.</p>
           ) : (
             <>
-              <p className="muted">{cloudEmail ? `Conectado como ${cloudEmail}.` : 'Nenhuma conta conectada.'}</p>
+              <p className="muted">{cloudEmail ? `Conectado como ${cloudEmail}.` : lastDriveEmail ? `Última conta: ${lastDriveEmail} — toque em Conectar para continuar.` : 'Nenhuma conta conectada.'}</p>
+              {cloudReconnecting && <p className="muted">Reconectando à conta Google…</p>}
               {cloudLastBackup && <p className="muted">Último backup na nuvem: {fmtCloudDate(cloudLastBackup)}</p>}
               {cloudEmail ? (
-                <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? 'Desconectando…' : 'Desconectar'}</button>
+                <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? <><span className="spinner small inline" />Desconectando…</> : 'Desconectar'}</button>
               ) : (
-                <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? 'Conectando…' : 'Conectar conta Google'}<small>Mostra as contas Google do aparelho para escolher.</small></button>
+                <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? <><span className="spinner small inline" />Conectando…</> : 'Conectar conta Google'}<small>Mostra as contas Google do aparelho para escolher.</small></button>
               )}
-              <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? 'Salvando…' : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
-              <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? 'Restaurando…' : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
+              <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? <><span className="spinner small inline" />Salvando…</> : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
+              <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? <><span className="spinner small inline" />Restaurando…</> : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
               {cloudMsg && <p className="muted">{cloudMsg}</p>}
             </>
+          )}
+        </div>
+        <p className="sectionlabel">Backup automático</p>
+        <div className="card">
+          <p className="muted">Com o aplicativo aberto, o Órbita salva o backup no Google Drive sozinho, no intervalo escolhido. Precisa da conta Google conectada.</p>
+          {([
+            ['off', 'Desativado', 'Nenhum backup automático.'],
+            ['daily', 'Diariamente', 'Salva sozinho uma vez por dia.'],
+            ['weekly', 'Semanalmente', 'Salva sozinho uma vez por semana.'],
+            ['monthly', 'Mensalmente', 'Salva sozinho uma vez por mês.'],
+          ] as const).map(([v, t, d]) => (
+            <button key={v} type="button" className={`radio-row${store.settings.autoBackup === v ? ' active' : ''}`} onClick={() => onSettingsChange({ ...store.settings, autoBackup: v })}>
+              <span className="radio-circle">{store.settings.autoBackup === v && <span className="radio-dot" />}</span>
+              <span>{t}<small>{d}</small></span>
+            </button>
+          ))}
+          {store.settings.autoBackup !== 'off' && (
+            <p className="muted">{store.settings.lastAutoBackupAt ? `Último backup automático: ${fmtCloudDate(store.settings.lastAutoBackupAt)}` : 'Ainda não foi feito nenhum backup automático.'}</p>
           )}
         </div>
         <p className="sectionlabel">Backup interno</p>
@@ -2020,7 +2133,7 @@ function AjustesScreen({
         <span style={{ width: 44 }} />
       </div>
       <button className="ajrow" onClick={onEditSettings}>
-        <span className="ajicon yellow"><ClockIcon size={20} /></span>
+        <span className="ajicon purple"><ClockIcon size={20} /></span>
         <span className="ajinfo"><b>Configurar carga horária</b><span>{store.settings.companyName ? `${store.settings.companyName} · Escala ${store.settings.scale} · ${fmtMinutes(store.settings.workdayMinutes)} por dia trabalhado` : 'Nome, cargo, escala e carga horária.'}</span></span>
         <span className="ajchev"><ChevronRightIcon size={20} /></span>
       </button>
@@ -2030,16 +2143,57 @@ function AjustesScreen({
         <span className="ajchev"><ChevronRightIcon size={20} /></span>
       </button>
       <button className="ajrow" onClick={() => setPanel('apagar')}>
-        <span className="ajicon gray"><EraserIcon size={20} /></span>
+        <span className="ajicon purple"><EraserIcon size={20} /></span>
         <span className="ajinfo"><b>Apagar registros</b><span>Apaga batidas, marcações, fotos e as configurações; volta para a tela inicial</span></span>
         <span className="ajchev"><ChevronRightIcon size={20} /></span>
       </button>
       <button className="ajrow" onClick={onAbout}>
-        <span className="ajicon yellow"><ClockIcon size={20} /></span>
+        <span className="ajicon purple"><ClockIcon size={20} /></span>
         <span className="ajinfo"><b>Sobre o Órbita</b><span>Contato, política de privacidade e quem desenvolveu</span></span>
         <span className="ajchev"><ChevronRightIcon size={20} /></span>
       </button>
       <p className="center muted">{store.punches.length} batidas e {store.marks.length} marcações guardadas neste aparelho.</p>
+    </div>
+  )
+}
+
+/** Status do backup automático (1.0.21). */
+type AutoBackupStatusValue = { kind: 'running' | 'done' | 'error'; text: string; detail?: string }
+
+/** Indicador do backup automático na barra superior: fica ENTRE o logo e o
+ * nome "Órbita" (esquerda) e o botão do menu (direita), como um elemento
+ * inline da barra — não é popup flutuante e não cobre nada. Girando +
+ * "Fazendo backup…" enquanto carrega; ✔ verde num círculo só com contorno
+ * (sem fundo) + confirmação quando terminar; X vermelho + "Falha no
+ * backup" + ℹ redondo clicável quando der erro. Tudo em SVG inline — nada
+ * de emoji. */
+function AutoBackupStatus({ status, onInfo, onDismiss }: {
+  status: AutoBackupStatusValue
+  onInfo: () => void
+  onDismiss: () => void
+}) {
+  return (
+    <div className="topbar-status" role="status">
+      {status.kind === 'running' && (
+        <>
+          <span className="toast-icon"><span className="spinner small" /></span>
+          <span className="toast-text">Fazendo backup…</span>
+        </>
+      )}
+      {status.kind === 'done' && (
+        <>
+          <span className="status-ring small"><CheckIcon size={14} /></span>
+          <span className="toast-text">{status.text}</span>
+        </>
+      )}
+      {status.kind === 'error' && (
+        <>
+          <span className="status-ring small err"><XIcon size={14} /></span>
+          <span className="toast-text">Falha no backup</span>
+          <button className="toast-info" aria-label="O que aconteceu" onClick={onInfo}><InfoIcon size={20} /></button>
+          <button className="toast-x" aria-label="Dispensar" onClick={onDismiss}><XIcon size={14} /></button>
+        </>
+      )}
     </div>
   )
 }
@@ -2065,6 +2219,17 @@ export default function App() {
   /** Resumo do backup restaurado na primeira abertura: enquanto não for
    * null, mostra a tela "Backup restaurado" (etapa 3) em vez do app. */
   const [restoredSummary, setRestoredSummary] = useState<RestoredSummary | null>(null)
+  /** Status do backup automático na barra superior (entre o logo e o menu).
+   * Só aparece por causa do backup automático — os salvamentos manuais
+   * mantêm as mensagens atuais da tela de Backup. */
+  const [autoStatus, setAutoStatus] = useState<AutoBackupStatusValue | null>(null)
+  const [autoStatusInfoOpen, setAutoStatusInfoOpen] = useState(false)
+  const autoStatusTimerRef = useRef<number | null>(null)
+  const autoBackupRunningRef = useRef(false)
+  /** Lembrete de backup 3x por semana, na tela Hoje. */
+  const [reminderVisible, setReminderVisible] = useState(false)
+  /** O lembrete pediu para abrir o painel Backup dentro de Ajustes. */
+  const [ajustesPanelRequest, setAjustesPanelRequest] = useState<'backup' | null>(null)
   const [screen, setScreen] = useState<'none' | 'sobre' | 'privacidade'>('none')
   const [form, setForm] = useState<{ date: string; time: string; type: PunchType; editing?: Punch | null; initialTab?: 'trabalho' | MarkKind } | null>(null)
   /** Dia que a tela Hoje está mostrando (null = hoje). Guardado aqui, no App,
@@ -2106,6 +2271,95 @@ export default function App() {
     let cancelled = false
     void CapacitorApp.addListener('backButton', () => { androidBackRef.current() }).then((h) => { if (!cancelled) handle = h })
     return () => { cancelled = true; handle?.remove() }
+  }, [])
+
+  // Botão voltar do Android: fecha o lembrete de backup e o diálogo de
+  // informação do backup automático antes de qualquer outra volta.
+  useEffect(() => registerAndroidBackHandler(() => {
+    if (autoStatusInfoOpen) { setAutoStatusInfoOpen(false); setAutoStatus(null); return true }
+    if (reminderVisible) { setReminderVisible(false); return true }
+    return false
+  }), [autoStatusInfoOpen, reminderVisible])
+
+  /** Mostra o status do backup automático na barra superior. No sucesso,
+   * some sozinho ~5 s depois (não na mesma hora); no erro, fica até o
+   * usuário dispensar. */
+  function showAutoStatus(s: AutoBackupStatusValue | null) {
+    if (autoStatusTimerRef.current) { window.clearTimeout(autoStatusTimerRef.current); autoStatusTimerRef.current = null }
+    setAutoStatus(s)
+    if (s?.kind === 'done') {
+      autoStatusTimerRef.current = window.setTimeout(() => setAutoStatus(null), 5000)
+    }
+  }
+
+  /** Backup automático (1.0.21): só com o app aberto. Verifica se o
+   * intervalo escolhido passou desde o último backup e, se passou e a
+   * conta estiver conectada (após a reconexão silenciosa), salva sozinho
+   * no Drive e mostra o status na barra superior. Nunca roda na primeira
+   * abertura nem durante uma restauração. */
+  async function runAutoBackupIfDue(): Promise<void> {
+    if (!configured || autoBackupRunningRef.current) return
+    const mode = store.settings.autoBackup || 'off'
+    if (mode === 'off') return
+    const last = store.settings.lastAutoBackupAt || loadDriveMeta().lastBackupAt
+    const intervalMs = mode === 'daily' ? 24 * 60 * 60 * 1000 : mode === 'weekly' ? 7 * 24 * 60 * 60 * 1000 : 30 * 24 * 60 * 60 * 1000
+    if (last && Date.now() - new Date(last).getTime() < intervalMs) return
+    autoBackupRunningRef.current = true
+    try {
+      if (!isDriveSignedIn()) {
+        const ok = await tryRestoreDriveSession()
+        if (!ok) return
+      }
+      showAutoStatus({ kind: 'running', text: 'Fazendo backup…' })
+      const text = await buildBackupJsonText()
+      const r = await uploadBackupToDrive(cloudBackupFileName(), text)
+      const savedAt = r.modifiedTime || new Date().toISOString()
+      update((prev) => ({ ...prev, settings: { ...prev.settings, lastAutoBackupAt: savedAt } }))
+      const meta = loadDriveMeta()
+      saveDriveMeta({ ...meta, lastBackupAt: savedAt })
+      resetBackupReminder()
+      const d = new Date(savedAt)
+      showAutoStatus({ kind: 'done', text: `Backup feito às ${pad(d.getHours())}:${pad(d.getMinutes())}` })
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : 'Não foi possível concluir. Tente de novo.'
+      showAutoStatus({ kind: 'error', text: 'Falha no backup', detail })
+    } finally {
+      autoBackupRunningRef.current = false
+    }
+  }
+
+  /** Lembrete de backup (1.0.21): popup na tela Hoje, no máximo 3 vezes
+   * por semana, quando o Drive não está conectado e o automático está
+   * desligado. Nunca se o último backup do Drive tiver menos de 2 dias. */
+  function maybeShowBackupReminder() {
+    if (!configured || store.settings.autoBackup !== 'off') return
+    if (isDriveSignedIn()) return
+    const last = loadDriveMeta().lastBackupAt
+    if (last && Date.now() - new Date(last).getTime() < 2 * 24 * 60 * 60 * 1000) return
+    const today = dateKey(new Date())
+    const rem = loadBackupReminder()
+    if (rem.count >= 3 || rem.lastShownDate === today) return
+    saveBackupReminder({ ...rem, count: rem.count + 1, lastShownDate: today })
+    setReminderVisible(true)
+  }
+
+  // Abertura do app (1.0.21): tenta reconectar ao Drive em silêncio; depois
+  // verifica o backup automático e agenda o lembrete de backup. Só no nativo
+  // e só quando já configurado — na primeira abertura não há conta nem
+  // automático para verificar.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !configured) return
+    let cancelled = false
+    let reminderTimer: number | undefined
+    void (async () => {
+      await tryRestoreDriveSession()
+      if (cancelled) return
+      await runAutoBackupIfDue()
+      if (cancelled) return
+      reminderTimer = window.setTimeout(() => { if (!cancelled) maybeShowBackupReminder() }, 1500)
+    })()
+    return () => { cancelled = true; if (reminderTimer) window.clearTimeout(reminderTimer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const configured = store.settings.companyName.trim() !== ''
@@ -2174,7 +2428,7 @@ export default function App() {
 
   async function importJson(file: File) {
     const result = await applyBackupJsonText(await file.text())
-    if (result === 'applied') alert('Backup JSON importado com tudo, incluindo as fotos.')
+    if (result === 'applied') { resetBackupReminder(); alert('Backup JSON importado com tudo, incluindo as fotos.') }
     else if (result === 'invalid') alert('Não foi possível importar este arquivo. Verifique se é um backup JSON do Órbita.')
   }
 
@@ -2208,6 +2462,7 @@ export default function App() {
           onNew={() => setShowRestore(false)}
           onRestored={(s) => setRestoredSummary(s)}
           onApplyBackupText={applyBackupJsonText}
+          onBack={() => setShowWelcome(true)}
         />
       )
     }
@@ -2216,7 +2471,7 @@ export default function App() {
         settings={store.settings}
         firstRun={!configured}
         onSave={(s) => { update((prev) => ({ ...prev, settings: s })); setEditingSettings(false) }}
-        onBack={() => setEditingSettings(false)}
+        onBack={() => { if (!configured) setShowRestore(true); else setEditingSettings(false) }}
       />
     )
   }
@@ -2278,7 +2533,7 @@ export default function App() {
 
   return (
     <div className="app">
-      {!inAjPanel && <TopBar onSettings={() => setEditingSettings(true)} onAbout={() => setScreen('sobre')} onAjustes={() => setTab('ajustes')} />}
+      {!inAjPanel && <TopBar onAbout={() => setScreen('sobre')} onAjustes={() => setTab('ajustes')} status={autoStatus ? <AutoBackupStatus status={autoStatus} onInfo={() => setAutoStatusInfoOpen(true)} onDismiss={() => { setAutoStatus(null); setAutoStatusInfoOpen(false) }} /> : undefined} />}
 
       {tab === 'hoje' && (
         <HojeScreen
@@ -2304,6 +2559,11 @@ export default function App() {
           onExportExcel={exportExcelReport}
           onBuildBackupText={buildBackupJsonText}
           onApplyBackupText={applyBackupJsonText}
+          onSettingsChange={(s) => update((prev) => ({ ...prev, settings: s }))}
+          onBackupDone={() => resetBackupReminder()}
+          onAutoBackupCheck={() => void runAutoBackupIfDue()}
+          requestedPanel={ajustesPanelRequest}
+          onRequestedPanelConsumed={() => setAjustesPanelRequest(null)}
           onAbout={() => setScreen('sobre')}
           onBack={() => setTab('hoje')}
         />
@@ -2314,6 +2574,25 @@ export default function App() {
         <button className={tab === 'calendario' ? 'active' : ''} onClick={() => setTab('calendario')}><span className="ic"><CalendarIcon size={22} /></span>Calendário</button>
         <button className={tab === 'relatorio' ? 'active' : ''} onClick={() => setTab('relatorio')}><span className="ic"><BarChartIcon size={22} /></span>Relatório</button>
       </nav>}
+      {autoStatusInfoOpen && autoStatus?.kind === 'error' && (
+        <div className="sheet center" role="dialog" aria-label="Falha no backup automático" onClick={() => { setAutoStatusInfoOpen(false); setAutoStatus(null) }}>
+          <div className="sheetcard" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 8px' }}>Falha no backup</h3>
+            <p className="muted">{autoStatus.detail || 'Não foi possível concluir o backup automático.'}</p>
+            <button className="btn primary block" style={{ textAlign: 'center' }} onClick={() => { setAutoStatusInfoOpen(false); setAutoStatus(null) }}>Fechar</button>
+          </div>
+        </div>
+      )}
+      {reminderVisible && tab === 'hoje' && (
+        <div className="sheet center" role="dialog" aria-label="Lembrete de backup" onClick={() => setReminderVisible(false)}>
+          <div className="sheetcard" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 8px' }}>Proteja seus registros</h3>
+            <p className="muted">Seus registros só existem neste aparelho. Conecte ao Google Drive e faça backup para não perder suas informações ao trocar de aparelho.</p>
+            <button className="btn primary block" style={{ textAlign: 'center' }} onClick={() => { setReminderVisible(false); setTab('ajustes'); setAjustesPanelRequest('backup') }}>Ir ao backup</button>
+            <button className="btn block" style={{ textAlign: 'center' }} onClick={() => setReminderVisible(false)}>Cancelar</button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

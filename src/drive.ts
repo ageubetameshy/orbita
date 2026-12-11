@@ -32,10 +32,13 @@
  * endereço de retorno era recusado pelo Google com "Erro 400:
  * invalid_request" (testado em 10/12/2026).
  *
- * Tokens: o token de acesso fica SÓ em memória (variável deste módulo). Ao
- * fechar o app ele some e é preciso conectar a conta de novo para salvar
- * ou restaurar. No aparelho só ficam guardados o e-mail da conta e a data
- * do último backup (localStorage "orbita-drive-v1") — nunca nenhum token.
+ * Tokens: o token de acesso fica SÓ em memória (variável deste módulo).
+ * Ao fechar o app ele some — mas ao abrir o app de novo, o Órbita tenta
+ * reconectar sozinho (tryRestoreDriveSession, 1.0.21), sem abrir o seletor
+ * de contas: se a conta guardada ainda estiver autorizada, a sessão volta
+ * e a tela de Backup já abre conectada. No aparelho só ficam guardados o
+ * e-mail da conta e a data do último backup (localStorage "orbita-drive-v1")
+ * — nunca nenhum token.
  */
 import { Capacitor } from '@capacitor/core'
 
@@ -124,6 +127,34 @@ export async function signInDrive(): Promise<string> {
   accessToken = result.accessToken
   signedInEmail = result.email
   return result.email
+}
+
+/**
+ * Reconexão silenciosa (1.0.21): tenta restaurar a sessão do Drive sem
+ * abrir o seletor de contas. Usa o e-mail guardado no aparelho e pede um
+ * token válido ao Play Services (o plugin usa a última conta conectada,
+ * com o escopo do Drive). Devolve true quando reconectou (token em
+ * memória + e-mail restaurado) e false quando não há sessão para
+ * restaurar — nesse caso NÃO abre o seletor; o usuário conecta com um
+ * toque em "Conectar conta Google". Só pode abrir a tela de consentimento
+ * do Google se ele nunca tiver autorizado o escopo do Drive, o que não
+ * acontece após um login com sucesso.
+ */
+export async function tryRestoreDriveSession(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false
+  if (isDriveSignedIn()) return true
+  const storedEmail = loadDriveMeta().email
+  if (!storedEmail) return false
+  try {
+    const fresh = await OrbitaGoogleAuth.getAccessToken()
+    accessToken = fresh.accessToken
+    signedInEmail = storedEmail
+    return true
+  } catch {
+    accessToken = null
+    signedInEmail = null
+    return false
+  }
 }
 
 /** Desconecta a conta Google e limpa o token da memória. */
