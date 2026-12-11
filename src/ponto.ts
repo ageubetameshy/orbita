@@ -203,7 +203,7 @@ export function isBeforeCountStart(key: string, s: Settings): boolean {
   return s.countFrom != null && key < s.countFrom
 }
 
-export type DayStatus = 'ok' | 'invalido' | 'pendente' | 'abonado' | 'antes-inicio'
+export type DayStatus = 'ok' | 'invalido' | 'pendente' | 'abonado' | 'antes-inicio' | 'debito'
 
 export interface DayCalc {
   worked: number
@@ -278,7 +278,11 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
   let status: DayStatus
   if (invalid) status = 'invalido'
   else if (!complete) status = 'pendente' // sem batida ou período em andamento
-  else if (balance < 0) status = 'invalido'
+  // Saldo negativo NÃO é inconsistência (1.0.24): é débito de horas — a
+  // sequência de batidas está correta, só se trabalhou menos que a carga.
+  // 'invalido' fica só para sequência fora do padrão (duas entradas
+  // seguidas, saída antes da entrada etc.).
+  else if (balance < 0) status = 'debito'
   else status = 'ok'
   if (mark && mark.kind === 'falta') status = 'invalido'
   return { worked, expected, balance, overtime, status, invalidSequence: invalid, complete }
@@ -336,7 +340,9 @@ export function dotColor(
     // Período em andamento: verde se é hoje/futuro, vermelho se ficou aberto num dia passado.
     return isFuture || isToday ? 'verde' : 'vermelha'
   }
-  if (calc.balance < 0) return 'vermelha'
+  // Dia completo com sequência válida: bolinha verde mesmo com saldo
+  // negativo (1.0.24). O saldo negativo é débito, não erro de registro —
+  // o valor continua em vermelho na tela do dia, que é o sinal do débito.
   return 'verde'
 }
 

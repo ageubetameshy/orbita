@@ -72,6 +72,11 @@ function saveStore(s: Store) {
 // ---------------------------------------------------------------------------
 const REMINDER_KEY = 'orbita-backup-reminder-v1'
 
+// Aviso único da carga 12x36 (1.0.24): com carga 12:00 e intervalo de 60 min,
+// o máximo trabalhado é 11:00 e todo plantão fica -1:00. Guardado no aparelho:
+// aparece uma só vez e some ao ajustar a carga ou dispensar.
+const CARGA_NOTICE_KEY = 'orbita-carga-11-aviso-v1'
+
 interface BackupReminderState { weekKey: string; count: number; lastShownDate: string | null }
 
 /** Chave da semana (AAAA-MM-DD da segunda-feira da semana atual). */
@@ -617,7 +622,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.23'
+const APP_VERSION = '1.0.24'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -757,6 +762,9 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   const [s, setS] = useState<Settings>(settings)
   const [error, setError] = useState('')
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
+  // Aviso "a carga não fecha" (1.0.24): guarda os dados validados até o
+  // usuário escolher voltar e corrigir ou salvar mesmo assim.
+  const [loadWarn, setLoadWarn] = useState<{ done: Settings; text: string } | null>(null)
   // Tela de revisão (só na primeira configuração): guarda os dados validados
   // até o usuário confirmar em "Concluir e começar a usar".
   const [review, setReview] = useState<Settings | null>(null)
@@ -777,11 +785,12 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   // Ajustes). Na primeira abertura, sem revisão aberta, devolve false para
   // o App voltar para a etapa anterior das boas-vindas.
   useEffect(() => registerAndroidBackHandler(() => {
+    if (loadWarn) { setLoadWarn(null); return true }
     if (showLeaveConfirm) { setShowLeaveConfirm(false); return true }
     if (review) { setReview(null); return true }
     if (!firstRun) { goBack(); return true }
     return false
-  }), [showLeaveConfirm, review, firstRun, dirty]) // eslint-disable-line react-hooks/exhaustive-deps
+  }), [showLeaveConfirm, review, firstRun, dirty, loadWarn]) // eslint-disable-line react-hooks/exhaustive-deps
 
   function save() {
     if (!s.companyName.trim()) { setError('Informe o nome da empresa.'); return }
@@ -789,6 +798,25 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
     // sem ele, todos os dias virariam dia de trabalho e a folga automática nunca apareceria.
     const anchor = (s.scale === '6x1' || s.scale === '12x36') && !s.anchorDate ? dateKey(new Date()) : s.anchorDate
     const done = { ...s, companyName: s.companyName.trim(), anchorDate: anchor }
+    // Aviso quando a conta não fecha (1.0.24): o máximo trabalhado no dia
+    // (saída − entrada − intervalo) tem de ser igual à carga — se não for,
+    // todo dia de trabalho nasce com saldo (ex.: 06:00–18:00 com 1h de
+    // intervalo e carga 12:00 dá no máximo 11:00, ou seja, -1:00 por dia).
+    // Não bloqueia o salvamento: só avisa e deixa corrigir ou salvar assim mesmo.
+    const maxWorked = toMinutes(done.expectedOut) - toMinutes(done.expectedIn) - done.breakMinutes
+    const carga = done.scale === 'manual' ? Math.max(...done.weeklyMinutes) : done.workdayMinutes
+    if (carga > 0 && maxWorked >= 0 && maxWorked !== carga) {
+      setLoadWarn({
+        done,
+        text: `Com entrada ${done.expectedIn}, intervalo de ${done.breakMinutes} min e saída ${done.expectedOut}, o máximo trabalhado é ${fmtMinutes(maxWorked)}, mas a carga é ${fmtMinutes(carga)} — todo dia ficará ${fmtMinutes(maxWorked - carga)}.`,
+      })
+      return
+    }
+    finishSave(done)
+  }
+
+  /** Conclui o salvamento depois do aviso (ou sem aviso). */
+  function finishSave(done: Settings) {
     // Na primeira configuração, "Revisar" abre a tela "Tudo certo?" em vez de
     // salvar direto; na edição em Ajustes, "Salvar" continua salvando direto.
     if (firstRun) setReview(done)
@@ -809,6 +837,16 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
             <p className="muted">Todas as alterações serão perdidas.</p>
             <button className="btn danger block" onClick={() => { setShowLeaveConfirm(false); onBack?.() }}>Sim, voltar sem salvar</button>
             <button className="btn primary block" onClick={() => setShowLeaveConfirm(false)}>Não, continuar editando</button>
+          </div>
+        </div>
+      )}
+      {loadWarn && (
+        <div className="sheet center" role="dialog" aria-label="Carga horária não fecha">
+          <div className="sheetcard">
+            <h3 style={{ margin: '0 0 8px' }}>A carga horária não fecha</h3>
+            <p className="muted">{loadWarn.text}</p>
+            <button className="btn primary block" onClick={() => setLoadWarn(null)}>Voltar e corrigir</button>
+            <button className="btn block" onClick={() => { const done = loadWarn.done; setLoadWarn(null); finishSave(done) }}>Salvar mesmo assim</button>
           </div>
         </div>
       )}
@@ -1413,7 +1451,7 @@ function MarkForm({ kind, date, onCancel, onSave }: { kind: MarkKind; date: stri
 // Tela Hoje
 // ---------------------------------------------------------------------------
 function HojeScreen({
-  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onEditPunch, onRemovePhoto, onAttachPhoto,
+  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onEditPunch, onRemovePhoto, onAttachPhoto, onSaveSettings,
 }: {
   store: Store
   /** Dia que a tela Hoje está mostrando — controlado pelo App, não pela tela:
@@ -1426,6 +1464,7 @@ function HojeScreen({
   onEditPunch: (p: Punch) => void
   onRemovePhoto: (id: string) => void
   onAttachPhoto: (id: string, photo: string) => void
+  onSaveSettings: (s: Settings) => void
 }) {
   const { settings, punches, marks } = store
   const [now, setNow] = useState(new Date())
@@ -1452,6 +1491,20 @@ function HojeScreen({
   const [deleteTarget, setDeleteTarget] = useState<Punch | null>(null)
   const [viewPhoto, setViewPhoto] = useState<Punch | null>(null)
   const [attachTarget, setAttachTarget] = useState<string | null>(null)
+
+  /** Aviso único da carga 12x36 (1.0.24): com carga 12:00 e intervalo de
+   * 60 min, o máximo trabalhado é 11:00 e todo plantão fica -1:00. A carga
+   * não é alterada sem o usuário pedir — o botão ajusta com um toque e o
+   * aviso some (também some ao dispensar). */
+  const [cargaNoticeDismissed, setCargaNoticeDismissed] = useState(() => {
+    try { return localStorage.getItem(CARGA_NOTICE_KEY) === '1' } catch { return false }
+  })
+  const maxWorkedCarga = toMinutes(settings.expectedOut) - toMinutes(settings.expectedIn) - settings.breakMinutes
+  const showCargaNotice = !cargaNoticeDismissed && settings.scale === '12x36' && settings.workdayMinutes === 720 && settings.breakMinutes === 60 && maxWorkedCarga === 660
+  function dismissCargaNotice() {
+    try { localStorage.setItem(CARGA_NOTICE_KEY, '1') } catch { /* ignora */ }
+    setCargaNoticeDismissed(true)
+  }
 
   // Botão voltar do Android: fecha o diálogo de apagar batida, o
   // visualizador de foto e a janela de origem da foto antes de qualquer
@@ -1504,6 +1557,14 @@ function HojeScreen({
         <h2>{fmtDayNav(viewed)}</h2>
         <button className="iconbtn" aria-label="Próximo dia" onClick={() => moveDay(1)}>›</button>
       </div>
+      {showCargaNotice && (
+        <div className="card notice" role="note">
+          <b>Sua carga horária não fecha</b>
+          <p className="muted">Com entrada {settings.expectedIn}, intervalo de {settings.breakMinutes} min e saída {settings.expectedOut}, o máximo trabalhado é {fmtMinutes(maxWorkedCarga)} — mas a carga é {fmtMinutes(settings.workdayMinutes)}, então todo plantão fica {fmtMinutes(maxWorkedCarga - settings.workdayMinutes)}. Na escala 12x36, o intervalo fica dentro das 12h do plantão.</p>
+          <button className="btn primary block" style={{ textAlign: 'center' }} onClick={() => { onSaveSettings({ ...settings, workdayMinutes: 660 }); dismissCargaNotice() }}>Ajustar carga para 11:00</button>
+          <button className="btn block" style={{ textAlign: 'center' }} onClick={dismissCargaNotice}>Dispensar</button>
+        </div>
+      )}
       <div className="card center">
         <div className="small" style={{ letterSpacing: '.1em', color: '#0B5ED7', fontWeight: 700 }}>AGORA</div>
         <div className="clock">{pad(now.getHours())}:{pad(now.getMinutes())}:{pad(now.getSeconds())}</div>
@@ -2007,11 +2068,18 @@ function AjustesScreen({
   async function doCloudDisconnect() {
     setCloudBusy('disconnect')
     setCloudMsg('')
-    await signOutDrive()
-    setCloudEmail(null)
-    const meta = loadDriveMeta()
-    saveDriveMeta({ email: null, lastBackupAt: meta.lastBackupAt })
-    setCloudMsg('Conta Google desconectada.')
+    try {
+      await signOutDrive()
+      setCloudEmail(null)
+      const meta = loadDriveMeta()
+      saveDriveMeta({ email: null, lastBackupAt: meta.lastBackupAt })
+      setCloudMsg('Conta Google desconectada.')
+    } finally {
+      // Sem este reset (faltava até a 1.0.23), cloudBusy ficava preso em
+      // 'disconnect' e o botão "Conectar conta Google" — que é
+      // disabled={cloudBusy !== null} — não respondia mais até a tela remontar.
+      setCloudBusy(null)
+    }
   }
 
   if (panel === 'tutorial') {
@@ -2610,6 +2678,7 @@ export default function App() {
           onEditPunch={(p) => setForm({ date: p.date, time: p.time, type: p.type, editing: p })}
           onRemovePhoto={(id) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo: undefined } : p)) }))}
           onAttachPhoto={(id, photo) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo } : p)) }))}
+          onSaveSettings={(s) => update((prev) => ({ ...prev, settings: s }))}
         />
       )}
       {tab === 'calendario' && <CalendarioScreen store={store} onOpenDay={(date) => { setViewedDay(date); setTab('hoje') }} />}

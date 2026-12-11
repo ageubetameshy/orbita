@@ -47,6 +47,12 @@ input, select, textarea { font: inherit; color: inherit; }
 .punchrow .locline { display: flex; align-items: center; gap: 4px; }
 .punchrow .locline svg { flex: none; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin: 0 16px 12px; }
+/* Aviso único da carga 12x36 na tela Hoje (1.0.24): cartão com borda azul. */
+.notice { background: #eaf2fe; border-color: #0B5ED7; }
+.notice b { display: block; font-size: 16px; margin-bottom: 6px; }
+.notice p { margin: 0 0 12px; }
+.notice .btn.block { margin-bottom: 8px; }
+.notice .btn.block:last-child { margin-bottom: 0; }
 .muted { color: var(--dim); font-size: 13px; }
 .small { font-size: 12px; }
 .center { text-align: center; }
