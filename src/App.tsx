@@ -695,7 +695,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.28'
+const APP_VERSION = '1.0.29'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -849,18 +849,21 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   // m13: guarda a carga de cada escala ao sair dela, para restaurar ao
   // voltar — trocar de escala não descarta mais a carga personalizada.
   const lastLoadRef = useRef<Partial<Record<Scale, { workdayMinutes: number; customLoad: boolean }>>>({})
-  // Troca de escala (1.0.25): a carga passa a vir preenchida com o padrão
-  // da nova escala (5x2 → 8:48, 6x1 → 7:20, 12x36 → 12:00, na data de hoje).
-  // Antes, trocar de escala mantinha a carga da escala anterior (ex.: 5x2
-  // ficava com 12:00 da 12x36) e o campo nem deixava corrigir. Na Manual a
-  // carga é por dia da semana e fica como está. A carga pode ser editada
-  // depois; ao digitar, ela vira personalizada (customLoad).
+  // Troca de escala (1.0.25, corrigido 1.0.29): a carga passa a vir
+  // preenchida com o padrão da nova escala (5x2 → 8:48, 6x1 → 7:20,
+  // 12x36 → 12:00, na data de hoje). Só restaura a carga guardada em
+  // lastLoadRef quando ela era PERSONALIZADA; se era padrão, preenche
+  // sempre o padrão vigente — senão um padrão antigo (ex.: 528 de antes
+  // da EC 141) voltava no lugar do padrão de hoje. Na Manual a carga é
+  // por dia da semana e fica como está. A carga pode ser editada depois;
+  // ao digitar, ela vira personalizada (customLoad), exceto quando o
+  // valor digitado é igual ao padrão vigente da escala (1.0.29).
   function changeScale(v: Scale) {
     if (v === s.scale) return
     lastLoadRef.current[s.scale] = { workdayMinutes: s.workdayMinutes, customLoad: !!s.customLoad }
     if (v === 'manual') { set('scale', v); return }
     const saved = lastLoadRef.current[v]
-    if (saved) setS((p) => ({ ...p, scale: v, workdayMinutes: saved.workdayMinutes, customLoad: saved.customLoad }))
+    if (saved?.customLoad) setS((p) => ({ ...p, scale: v, workdayMinutes: saved.workdayMinutes, customLoad: true }))
     else setS((p) => ({ ...p, scale: v, workdayMinutes: defaultLoadForScale(v, new Date()), customLoad: false }))
   }
   const week = [...s.weeklyMinutes]
@@ -971,6 +974,10 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   const summarySuggestedOut = summaryMismatchLoad != null && summaryBreak != null
     ? fmtHHMM((toMinutes(s.expectedIn) + summaryMismatchLoad + summaryBreak) % 1440)
     : null
+  // Nota âmbar (1.0.29): na 5x2/6x1 com carga PADRÃO, a carga é lei
+  // (EC 141) e não deve ser ajustada para fechar o dia — a nota sugere
+  // só a saída. Com carga personalizada ou na 12x36, mantém a sugestão
+  // atual (ajustar a carga ou a saída).
 
   return (
     <div className="app setupapp">
@@ -1052,7 +1059,7 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
             </>
           ) : (
             <>
-              <RtlTimeField key={`carga-${s.scale}`} label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => { set('workdayMinutes', m); set('customLoad', true) }} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
+              <RtlTimeField key={`carga-${s.scale}`} label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => { set('workdayMinutes', m); set('customLoad', m !== defaultLoadForScale(s.scale, new Date())) }} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
               {(s.scale === '6x1' || s.scale === '12x36') && (
                 <div className="field">
                   <label>Dia de trabalho de referência</label>
@@ -1106,7 +1113,9 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
               <p className="amber">
                 {s.scale === 'manual' && summaryLoads.length > 1
                   ? `A carga varia por dia da semana (${summaryLoads.map((l) => fmtMinutes(l)).join(', ')}), então esse horário não fecha com todos os dias.`
-                  : `A carga é ${fmtMinutes(summaryMismatchLoad)} — todo dia fica ${fmtMinutes(summaryNet - summaryMismatchLoad)}. Para zerar, ajuste a carga para ${fmtMinutes(summaryNet)} ou a saída para ${summarySuggestedOut}.`}
+                  : (s.scale === '5x2' || s.scale === '6x1') && !s.customLoad
+                    ? `A carga é ${fmtMinutes(summaryMismatchLoad)} — todo dia fica ${fmtMinutes(summaryNet - summaryMismatchLoad)}. Para zerar, ajuste a saída para ${summarySuggestedOut}.`
+                    : `A carga é ${fmtMinutes(summaryMismatchLoad)} — todo dia fica ${fmtMinutes(summaryNet - summaryMismatchLoad)}. Para zerar, ajuste a carga para ${fmtMinutes(summaryNet)} ou a saída para ${summarySuggestedOut}.`}
               </p>
             )}
           </div>
