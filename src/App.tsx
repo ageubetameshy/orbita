@@ -12,7 +12,7 @@ import {
   tryDriveUpload, tryRestoreDriveSession, uploadBackupToDrive,
 } from './drive'
 import {
-  addDays, bankStartDate, calcDayForDate, countedDay, countsForBalance, dateKey, DEFAULT_SETTINGS, defaultLoadForScale, diffDays, dotColor,
+  addDays, bankStartDate, calcDayForDate, countedDay, countsForBalance, dateKey, DEFAULT_SETTINGS, defaultLoadForScale, defaultSpanForScale, diffDays, dotColor,
   expectedMinutes, fmtHHMM, fmtLongDate, fmtMinutes, fmtShortDate, isBeforeCountStart, isFolga, MARK_LABEL,
   minOvertimeOf, nextPunchType, normalizeSettings, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, sanitizeStore, sumRange, toDigits, toMinutes,
   uid, validateBackupData, WEEKDAYS, WEEKDAYS_SHORT,
@@ -695,7 +695,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.29'
+const APP_VERSION = '1.0.30'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -848,10 +848,11 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((p) => ({ ...p, [k]: v }))
   // m13: guarda a carga de cada escala ao sair dela, para restaurar ao
   // voltar — trocar de escala não descarta mais a carga personalizada.
-  const lastLoadRef = useRef<Partial<Record<Scale, { workdayMinutes: number; customLoad: boolean }>>>({})
+  // 1.0.30: na 12x36 guarda também o período (span) junto com a líquida.
+  const lastLoadRef = useRef<Partial<Record<Scale, { workdayMinutes: number; workdaySpanMinutes?: number; customLoad: boolean }>>>({})
   // Troca de escala (1.0.25, corrigido 1.0.29): a carga passa a vir
   // preenchida com o padrão da nova escala (5x2 → 8:48, 6x1 → 7:20,
-  // 12x36 → 12:00, na data de hoje). Só restaura a carga guardada em
+  // 12x36 → 11:00 líquidas, período 12:00, na data de hoje). Só restaura a carga guardada em
   // lastLoadRef quando ela era PERSONALIZADA; se era padrão, preenche
   // sempre o padrão vigente — senão um padrão antigo (ex.: 528 de antes
   // da EC 141) voltava no lugar do padrão de hoje. Na Manual a carga é
@@ -860,11 +861,11 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   // valor digitado é igual ao padrão vigente da escala (1.0.29).
   function changeScale(v: Scale) {
     if (v === s.scale) return
-    lastLoadRef.current[s.scale] = { workdayMinutes: s.workdayMinutes, customLoad: !!s.customLoad }
+    lastLoadRef.current[s.scale] = { workdayMinutes: s.workdayMinutes, workdaySpanMinutes: s.workdaySpanMinutes, customLoad: !!s.customLoad }
     if (v === 'manual') { set('scale', v); return }
     const saved = lastLoadRef.current[v]
-    if (saved?.customLoad) setS((p) => ({ ...p, scale: v, workdayMinutes: saved.workdayMinutes, customLoad: true }))
-    else setS((p) => ({ ...p, scale: v, workdayMinutes: defaultLoadForScale(v, new Date()), customLoad: false }))
+    if (saved?.customLoad) setS((p) => ({ ...p, scale: v, workdayMinutes: saved.workdayMinutes, workdaySpanMinutes: saved.workdaySpanMinutes, customLoad: true }))
+    else setS((p) => ({ ...p, scale: v, workdayMinutes: defaultLoadForScale(v, new Date()), workdaySpanMinutes: v === '12x36' ? defaultSpanForScale(v) : undefined, customLoad: false }))
   }
   const week = [...s.weeklyMinutes]
   const setWeek = (i: number, min: number) => { week[i] = min; set('weeklyMinutes', week) }
@@ -910,6 +911,15 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
       // Limite mínimo de hora extra (1.0.27): chavinha + duração 0:00–2:00.
       minOvertimeEnabled: s.minOvertimeEnabled === true,
       minOvertimeMinutes: Math.min(120, Math.max(0, Math.round(s.minOvertimeMinutes ?? 0))),
+    }
+    // 1.0.30 (A1): na 12x36, a carga guardada é a LÍQUIDA e o período
+    // fica separado. Sem personalização, a líquida é período − intervalo
+    // (720 − 60 = 660); com carga personalizada, o período acompanha a
+    // líquida + intervalo. Sem período guardado, ele é a líquida + intervalo.
+    if (done.scale === '12x36') {
+      if (done.workdaySpanMinutes == null) done.workdaySpanMinutes = done.workdayMinutes + done.breakMinutes
+      done.workdaySpanMinutes = Math.min(1440, Math.max(0, done.workdaySpanMinutes))
+      if (!done.customLoad) done.workdayMinutes = Math.max(0, done.workdaySpanMinutes - done.breakMinutes)
     }
     // Aviso quando a conta não fecha (1.0.24): o máximo trabalhado no dia
     // (saída − entrada − intervalo) tem de ser igual à carga — se não for,
@@ -1059,7 +1069,10 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
             </>
           ) : (
             <>
-              <RtlTimeField key={`carga-${s.scale}`} label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => { set('workdayMinutes', m); set('customLoad', m !== defaultLoadForScale(s.scale, new Date())) }} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
+              <RtlTimeField key={`carga-${s.scale}`} label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => { set('workdayMinutes', m); set('customLoad', m !== defaultLoadForScale(s.scale, new Date())); if (s.scale === '12x36') set('workdaySpanMinutes', m + s.breakMinutes) }} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
+              {s.scale === '12x36' && (
+                <div className="muted small">Carga líquida: o intervalo não entra nela. Período do plantão: {fmtMinutes(s.workdaySpanMinutes ?? s.workdayMinutes + s.breakMinutes)} (líquida + intervalo).</div>
+              )}
               {(s.scale === '6x1' || s.scale === '12x36') && (
                 <div className="field">
                   <label>Dia de trabalho de referência</label>
@@ -1815,7 +1828,7 @@ function HojeScreen({
   // 07:57 = 2:33 trabalhados). Em outros dias, o período aberto soma 0.
   // Dia antes do início da contagem: sem contagem ao vivo, carga 0 e saldo 0.
   // O cálculo considera o pareamento da meia-noite (C1).
-  const calc = calcDayForDate(punches, viewedKey, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount, minOvertimeOf(settings))
+  const calc = calcDayForDate(punches, viewedKey, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount, minOvertimeOf(settings), settings.breakMinutes)
   // Dias passados mostram o saldo CONTADO (M5/M7): período aberto vale 0
   // até fechar (C3) e dia sem batida debita a carga (falta implícita).
   // O dia de hoje mostra o saldo ao vivo.
@@ -1896,7 +1909,7 @@ function HojeScreen({
         <div className="card notice" role="note">
           <b>Sua carga horária não fecha</b>
           <p className="muted">Com entrada {settings.expectedIn}, intervalo de {settings.breakMinutes} min e saída {settings.expectedOut}, o máximo trabalhado é {fmtMinutes(maxWorkedCarga)} — mas a carga é {fmtMinutes(settings.workdayMinutes)}, então todo plantão fica {fmtMinutes(maxWorkedCarga - settings.workdayMinutes)}. Na escala 12x36, o intervalo fica dentro das 12h do plantão.</p>
-          <button className="btn primary block" style={{ textAlign: 'center' }} onClick={() => { onSaveSettings({ ...settings, workdayMinutes: maxWorkedCarga, customLoad: true }); dismissCargaNotice() }}>Ajustar carga para {fmtMinutes(maxWorkedCarga)}</button>
+          <button className="btn primary block" style={{ textAlign: 'center' }} onClick={() => { onSaveSettings({ ...settings, workdayMinutes: maxWorkedCarga, workdaySpanMinutes: maxWorkedCarga + settings.breakMinutes, customLoad: true }); dismissCargaNotice() }}>Ajustar carga para {fmtMinutes(maxWorkedCarga)}</button>
           <button className="btn block" style={{ textAlign: 'center' }} onClick={dismissCargaNotice}>Dispensar</button>
         </div>
       )}
@@ -1929,11 +1942,20 @@ function HojeScreen({
       </div>
 
       <div className="tiles">
-        <div className="tile"><div className="label">Trabalhado</div><div className="value">{fmtMinutes(calc.worked)}</div></div>
+        <div className="tile"><div className="label">Trabalhado{calc.provisional ? ' · provisório' : ''}</div><div className="value">{fmtMinutes(calc.worked)}</div></div>
         <div className="tile"><div className="label">Saldo do dia</div><div className={`value${dayBalance < 0 ? ' red' : dayBalance > 0 ? ' green' : ''}`}>{dayBalance > 0 ? `+${fmtMinutes(dayBalance)}` : fmtMinutes(dayBalance)}</div></div>
         <div className="tile"><div className="label">Saldo total</div><div className={`value${bank < 0 ? ' red' : bank > 0 ? ' green' : ''}`}>{fmtMinutes(bank)}</div></div>
         <div className="tile"><div className="label">Horas extras</div><div className="value">{fmtMinutes(dayOvertime)}</div></div>
       </div>
+      {calc.provisional && (
+        <p className="center muted">Trabalhado provisório — saldo do dia e hora extra só valem após a saída.</p>
+      )}
+      {calc.missingBreak && calc.complete && (
+        <p className="center muted">Intervalo não batido — confira se tirou o intervalo antes de fechar o dia.</p>
+      )}
+      {calc.missingBreak && !calc.complete && dayPunches.length > 0 && (
+        <p className="center muted">Intervalo ainda não batido.</p>
+      )}
       <p className="center muted">{subParts.join(' · ')}</p>
       {dayDiscarded > 0 && (
         <p className="center muted">{dayDiscarded} min de extra não contados (abaixo do limite de {settings.minOvertimeMinutes ?? 0} min)</p>
@@ -2075,7 +2097,7 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
           // nada: dot continua 'nenhuma' e o calc já zera antes da contagem.
           const beforeCount = isBeforeCountStart(key, settings)
           const dot = beforeCount ? 'nenhuma' : dotColor(dt, today, settings, punches, mark)
-          const calc = calcDayForDate(punches, key, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount, minOvertimeOf(settings))
+          const calc = calcDayForDate(punches, key, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount, minOvertimeOf(settings), settings.breakMinutes)
           const todayAbonado = isToday && mark && mark.kind !== 'falta' && !beforeCount
           // Folga automática sem batida: só o selo "Folga" — inclusive nos
           // dias antes da contagem (apagado). Com batida, mostra o

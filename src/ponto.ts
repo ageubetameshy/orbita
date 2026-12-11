@@ -9,6 +9,12 @@
 //   (min) o saldo conta como zero. Horas extras = saldo positivo
 //   além da carga. Banco de horas = saldo inicial + soma dos saldos.
 // - Folga automática da escala não conta como falta nem entra no saldo.
+// - 1.0.30 (A0): dia em andamento tem trabalhado PROVISÓRIO e saldo,
+//   hora extra e descartado zerados até a saída ser batida.
+// - 1.0.30 (A1): na 12x36, workdayMinutes é a carga LÍQUIDA (11:00) e
+//   workdaySpanMinutes é o período (12:00); o trabalhado líquido é
+//   comparado com a líquida. Intervalo não batido não é descontado
+//   nem presumido — só gera o aviso missingBreak.
 
 export type PunchType = 'entrada' | 'intervalo' | 'volta' | 'saida'
 export type Scale = 'manual' | '5x2' | '6x1' | '12x36'
@@ -20,8 +26,16 @@ export interface Settings {
   scale: Scale
   /** Carga por dia da semana (min), índice 0 = domingo. Só usada na Manual. */
   weeklyMinutes: number[]
-  /** Carga do dia de trabalho (min) nas escalas 5x2, 6x1 e 12x36. */
+  /** Carga do dia de trabalho (min) nas escalas 5x2, 6x1 e 12x36.
+   * 1.0.30: é a carga LÍQUIDA — o trabalhado líquido (descontado o
+   * intervalo batido) é comparado com ela. Na 12x36, o período do
+   * plantão (12:00) fica em workdaySpanMinutes e a líquida é 11:00.
+   * Nas escalas 5x2/6x1 a carga já era líquida (8:48, 7:20 etc.). */
   workdayMinutes: number
+  /** Período do plantão (min) na 12x36 — ex.: 720 (12:00, das 06:00
+   * às 18:00). A carga líquida é período − intervalo. Só usado na
+   * 12x36; nas outras escalas fica ausente. Criado na 1.0.30 (A1). */
+  workdaySpanMinutes?: number
   /** true quando o usuário digitou a carga manualmente (1.0.25): nesse caso
    * a carga digitada vale para todos os dias. Sem isso, 5x2 e 6x1 usam a
    * carga padrão em vigor na data do dia (EC 141/2026). Ausente em backups
@@ -191,11 +205,19 @@ export function standardLoad(scale: '5x2' | '6x1', date: Date): number {
   return scale === '5x2' ? 480 : 400
 }
 
-/** Carga padrão (min) ao trocar para uma escala fixa, na data de hoje. */
+/** Carga padrão (min) ao trocar para uma escala fixa, na data de hoje.
+ * 1.0.30: na 12x36 é a carga LÍQUIDA (11:00 = período 12:00 menos o
+ * intervalo padrão de 60 min); o período fica em defaultSpanForScale. */
 export function defaultLoadForScale(scale: Scale, date: Date): number {
   if (scale === '5x2' || scale === '6x1') return standardLoad(scale, date)
-  if (scale === '12x36') return 720
+  if (scale === '12x36') return 660
   return 480 // manual: não usado (a carga é por dia da semana)
+}
+
+/** Período padrão do plantão (min) ao trocar para uma escala fixa.
+ * Só a 12x36 tem período próprio: 12:00 (720 min). */
+export function defaultSpanForScale(scale: Scale): number {
+  return scale === '12x36' ? 720 : 0
 }
 
 /**
@@ -217,6 +239,32 @@ export function normalizeSettings(s: Settings): Settings {
     const standards = out.scale === '5x2' ? [528, 504, 480] : [440, 420, 400]
     if (out.customLoad === undefined) out.customLoad = !standards.includes(out.workdayMinutes)
     if (!out.customLoad) out.workdayMinutes = standardLoad(out.scale, new Date())
+  }
+  if (out.scale === '12x36') {
+    // Fase 1 (1.0.30, A1): workdayMinutes passa a ser a carga LÍQUIDA e
+    // workdaySpanMinutes guarda o período. Migração dos dados antigos,
+    // em que workdayMinutes guardava o período e era comparado com o
+    // trabalhado líquido — todo plantão com intervalo batido debitava
+    // −1:00. Regra: só o valor padrão 720 (nunca digitado, só o padrão
+    // da escala) era o período; qualquer outro valor guardado já era a
+    // carga líquida pretendida (ex.: 660 de quem tocou em "Ajustar
+    // carga para 11:00", com customLoad=true, ou digitou 660).
+    // Sem personalização, a líquida acompanha período − intervalo.
+    const brk = out.breakMinutes
+    if (out.workdaySpanMinutes === undefined) {
+      if (out.workdayMinutes === 720 && !out.customLoad) {
+        out.workdaySpanMinutes = 720
+        out.workdayMinutes = Math.max(0, 720 - brk)
+        out.customLoad = false
+      } else {
+        out.customLoad = true
+        out.workdaySpanMinutes = out.workdayMinutes + brk
+      }
+    } else if (!out.customLoad) {
+      out.workdayMinutes = Math.max(0, out.workdaySpanMinutes - brk)
+      if (out.customLoad === undefined) out.customLoad = false
+    }
+    out.workdaySpanMinutes = Math.min(1440, Math.max(0, Math.round(out.workdaySpanMinutes)))
   }
   return out
 }
@@ -291,6 +339,14 @@ export interface DayCalc {
   /** true quando a sequência de batidas está fora do padrão esperado */
   invalidSequence: boolean
   complete: boolean
+  /** true quando o dia está em andamento e `worked` foi calculado até
+   * o horário atual (1.0.30, A0): o trabalhado é provisório e o saldo,
+   * a hora extra e o descartado valem 0 até a saída ser batida. */
+  provisional: boolean
+  /** true quando é dia de trabalho com intervalo previsto e nenhuma
+   * batida de intervalo foi registrada (1.0.30, A1/Fase 7 pendente):
+   * o intervalo NÃO é descontado nem presumido — o dia só é avisado. */
+  missingBreak: boolean
 }
 
 /**
@@ -356,7 +412,7 @@ export function minOvertimeOf(s: Settings): { enabled: boolean; minutes: number 
  * aberto neste dia — entram na linha do tempo com +24h.
  * `minOvertime` (1.0.27): limite mínimo de hora extra por dia.
  */
-export function calcDay(punches: Punch[], expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, nextDayPunches?: Punch[], minOvertime?: { enabled: boolean; minutes: number }): DayCalc {
+export function calcDay(punches: Punch[], expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, nextDayPunches?: Punch[], minOvertime?: { enabled: boolean; minutes: number }, breakMinutes = 0): DayCalc {
   if (beforeCount) {
     // Dia antes do início da contagem (igual à plataforma): carga 0, saldo 0,
     // fora dos totais. As batidas antigas continuam listadas e o trabalhado
@@ -369,16 +425,16 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
       if (p.type === 'entrada' || p.type === 'volta') open = t
       else if (open !== null) { worked += Math.max(0, t - open); open = null }
     }
-    return { worked, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', invalidSequence: false, complete: true }
+    return { worked, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', invalidSequence: false, complete: true, provisional: false, missingBreak: false }
   }
   // Falta marcada: as batidas do dia são desconsideradas (igual à
   // plataforma) — o dia debita a carga inteira. O aviso ao marcar um dia
   // com batidas (M2) evita que isso aconteça por engano.
   if (mark && mark.kind === 'falta') {
-    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', invalidSequence: false, complete: true }
+    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', invalidSequence: false, complete: true, provisional: false, missingBreak: false }
   }
   if (mark && mark.kind !== 'falta') {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', invalidSequence: false, complete: true }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', invalidSequence: false, complete: true, provisional: false, missingBreak: false }
   }
   const sorted = [...punches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
   // Plantão que passa da meia-noite (C1): as batidas do dia seguinte que
@@ -409,10 +465,12 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
   }
   if (open !== null) {
     complete = false // período aberto (ex.: só entrada) — "em andamento", não inválido
-    // Na tela Hoje, o período em aberto conta até o horário atual
-    // (entrada 05:24 às 07:57 = 2:33 trabalhados). No calendário e no
-    // relatório, sem "agora", o período aberto soma 0 — é por isso que o
-    // dia 09/12 mostra 0:00 no calendário e 2:33 no Hoje.
+    // 1.0.30 (A0): na tela Hoje, o período em aberto conta até o horário
+    // atual (entrada 05:24 às 07:57 = 2:33 trabalhados) — mas esse
+    // trabalhado é PROVISÓRIO: saldo, hora extra e descartado ficam em
+    // zero até a saída ser batida. No calendário e no relatório, sem
+    // "agora", o período aberto soma 0 — é por isso que o dia 09/12
+    // mostra 0:00 no calendário e 2:33 no Hoje.
     if (asOfMinutes != null && asOfMinutes > open) worked += asOfMinutes - open
   }
   if (sorted.length === 0) complete = false
@@ -421,6 +479,15 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
   // [entrada, intervalo] contava como dia fechado com -6:00 no banco.
   const lastType = timeline.length > 0 ? timeline[timeline.length - 1].type : null
   if (complete && lastType !== 'saida') complete = false
+  // 1.0.30 (A0): dia incompleto não tem saldo nem hora extra — a mesma
+  // regra do dia contado (countedDay) passa a valer aqui também, para
+  // Hoje, calendário e relatório não divergirem no mesmo dia.
+  const provisional = !complete && open !== null && asOfMinutes != null && asOfMinutes > open
+  // 1.0.30 (A1): intervalo previsto mas não batido — só um aviso. O
+  // intervalo não é descontado (não foi registrado) nem presumido
+  // como trabalhado: o trabalhado é o período bruto das batidas.
+  const missingBreak = breakMinutes > 0 && expected > 0 && sorted.length > 0
+    && !timeline.some(({ type }) => type === 'intervalo')
   // Tolerância (M4): saldo do dia com |saldo| <= tolerância conta como
   // zero — é o que o formulário sempre prometeu ("Saldos dentro da
   // tolerância contam como zero"). Vale para saldo, banco e extras.
@@ -438,6 +505,13 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
     overtime = 0
     balance = 0
   }
+  if (!complete) {
+    // Dia em andamento ou sem registro: saldo, extra e descartado zerados
+    // até fechar (A0). O trabalhado provisório continua em `worked`.
+    balance = 0
+    overtime = 0
+    discardedOvertime = 0
+  }
   let status: DayStatus
   if (invalid) status = 'invalido'
   else if (!complete) status = 'pendente' // sem batida ou período em andamento
@@ -447,18 +521,18 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
   // seguidas, saída antes da entrada etc.).
   else if (balance < 0) status = 'debito'
   else status = 'ok'
-  return { worked, expected, balance, overtime, discardedOvertime, status, invalidSequence: invalid, complete }
+  return { worked, expected, balance, overtime, discardedOvertime, status, invalidSequence: invalid, complete, provisional, missingBreak }
 }
 
 /** Cálculo do dia com o pareamento da meia-noite (C1): recebe TODAS as
  * batidas e a data do dia; exclui as batidas que o dia anterior consumiu
  * (a saída da madrugada) e emparelha a saída do dia seguinte que fecha
  * o período aberto neste dia. */
-export function calcDayForDate(allPunches: Punch[], key: string, expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, minOvertime?: { enabled: boolean; minutes: number }): DayCalc {
+export function calcDayForDate(allPunches: Punch[], key: string, expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, minOvertime?: { enabled: boolean; minutes: number }, breakMinutes = 0): DayCalc {
   const remaining = remainingDayPunches(allPunches, key)
   const nextKey = dateKey(addDays(parseDateKey(key), 1))
   const nextP = allPunches.filter((p) => p.date === nextKey)
-  return calcDay(remaining, expected, tolerance, mark, asOfMinutes, beforeCount, nextP, minOvertime)
+  return calcDay(remaining, expected, tolerance, mark, asOfMinutes, beforeCount, nextP, minOvertime, breakMinutes)
 }
 
 export interface CountedDay {
@@ -473,6 +547,10 @@ export interface CountedDay {
   invalidSequence: boolean
   /** true quando o dia não tem registro próprio (sem batidas restantes). */
   noRecord: boolean
+  /** true quando o trabalhado é provisório (dia em andamento, 1.0.30). */
+  provisional: boolean
+  /** true quando o intervalo previsto não foi batido (1.0.30). */
+  missingBreak: boolean
 }
 
 /**
@@ -489,35 +567,35 @@ export interface CountedDay {
 export function countedDay(allPunches: Punch[], key: string, s: Settings, today: Date, mark?: DayMark): CountedDay {
   const date = parseDateKey(key)
   if (isBeforeCountStart(key, s)) {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', complete: true, invalidSequence: false, noRecord: true }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', complete: true, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
   }
   const expected = expectedMinutes(date, s)
   const isFuture = diffDays(date, today) > 0
   const isToday = dateKey(date) === dateKey(today)
   if (isFuture) {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
   }
   if (mark && mark.kind !== 'falta') {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', complete: true, invalidSequence: false, noRecord: false }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', complete: true, invalidSequence: false, noRecord: false, provisional: false, missingBreak: false }
   }
   if (mark && mark.kind === 'falta') {
-    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', complete: true, invalidSequence: false, noRecord: false }
+    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', complete: true, invalidSequence: false, noRecord: false, provisional: false, missingBreak: false }
   }
   const remaining = remainingDayPunches(allPunches, key)
   if (remaining.length === 0) {
     // Sem registro próprio no dia.
     if (isToday || expected === 0) {
-      return { worked: 0, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true }
+      return { worked: 0, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
     }
     // Dia de trabalho passado sem batida: falta implícita, debita a carga.
-    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true }
+    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
   }
-  const calc = calcDayForDate(allPunches, key, expected, s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s))
+  const calc = calcDayForDate(allPunches, key, expected, s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s), s.breakMinutes)
   if (!calc.complete) {
     // Período aberto: fora do saldo até fechar (C3).
-    return { worked: calc.worked, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: calc.invalidSequence, noRecord: false }
+    return { worked: calc.worked, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: calc.invalidSequence, noRecord: false, provisional: calc.provisional, missingBreak: calc.missingBreak }
   }
-  return { worked: calc.worked, expected, balance: calc.balance, overtime: calc.overtime, discardedOvertime: calc.discardedOvertime, status: calc.status, complete: true, invalidSequence: calc.invalidSequence, noRecord: false }
+  return { worked: calc.worked, expected, balance: calc.balance, overtime: calc.overtime, discardedOvertime: calc.discardedOvertime, status: calc.status, complete: true, invalidSequence: calc.invalidSequence, noRecord: false, provisional: false, missingBreak: calc.missingBreak }
 }
 
 /** Soma trabalhado/saldo/extras num intervalo de datas (M5/M7): a mesma
@@ -601,7 +679,7 @@ export function dotColor(
     if (isFuture || isToday) return 'preta' // ainda sem batida
     return 'vermelha' // dia de trabalho passado sem registro
   }
-  const calc = calcDayForDate(allPunches, key, expectedMinutes(date, s), s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s))
+  const calc = calcDayForDate(allPunches, key, expectedMinutes(date, s), s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s), s.breakMinutes)
   if (calc.invalidSequence) return 'vermelha'
   if (!calc.complete) {
     // Período em andamento: verde se é hoje/futuro, vermelho se ficou aberto num dia passado.
@@ -668,6 +746,7 @@ export function validateSettings(s: unknown): Settings | null {
     if (!Array.isArray(q.weeklyMinutes) || q.weeklyMinutes.length !== 7 || (q.weeklyMinutes as unknown[]).some((n) => !isNumInRange(n, 0, 1440))) return null
   }
   if (q.workdayMinutes !== undefined && !isNumInRange(q.workdayMinutes, 0, 1440)) return null
+  if (q.workdaySpanMinutes !== undefined && !isNumInRange(q.workdaySpanMinutes, 0, 1440)) return null
   if (q.breakMinutes !== undefined && !isNumInRange(q.breakMinutes, 0, 1440)) return null
   if (q.toleranceMinutes !== undefined && !isNumInRange(q.toleranceMinutes, 0, 1440)) return null
   if (q.minOvertimeEnabled !== undefined && typeof q.minOvertimeEnabled !== 'boolean') return null
@@ -690,6 +769,7 @@ export function validateSettings(s: unknown): Settings | null {
     ...(typeof q.scale === 'string' ? { scale: q.scale as Scale } : {}),
     ...(Array.isArray(q.weeklyMinutes) ? { weeklyMinutes: [...(q.weeklyMinutes as number[])] } : {}),
     ...(typeof q.workdayMinutes === 'number' ? { workdayMinutes: q.workdayMinutes } : {}),
+    ...(typeof q.workdaySpanMinutes === 'number' ? { workdaySpanMinutes: q.workdaySpanMinutes } : {}),
     ...(typeof q.customLoad === 'boolean' ? { customLoad: q.customLoad } : {}),
     ...(typeof q.expectedIn === 'string' ? { expectedIn: q.expectedIn } : {}),
     ...(typeof q.expectedBreakStart === 'string' ? { expectedBreakStart: q.expectedBreakStart } : {}),
@@ -755,6 +835,7 @@ function sanitizeSettings(s: unknown): Settings {
     out.weeklyMinutes = (q.weeklyMinutes as number[]).map((n) => Math.min(1440, Math.max(0, Math.round(n))))
   }
   if (typeof q.workdayMinutes === 'number' && Number.isFinite(q.workdayMinutes)) out.workdayMinutes = Math.min(1440, Math.max(0, Math.round(q.workdayMinutes)))
+  if (typeof q.workdaySpanMinutes === 'number' && Number.isFinite(q.workdaySpanMinutes)) out.workdaySpanMinutes = Math.min(1440, Math.max(0, Math.round(q.workdaySpanMinutes)))
   if (typeof q.customLoad === 'boolean') out.customLoad = q.customLoad
   for (const k of ['expectedIn', 'expectedBreakStart', 'expectedBreakEnd', 'expectedOut'] as const) {
     if (typeof q[k] === 'string' && TIME_RE.test(q[k])) out[k] = q[k]
