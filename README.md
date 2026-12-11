@@ -120,6 +120,12 @@ Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
 
+## Novidades da 1.0.29
+
+- **Correção do preenchimento da 5x2:** ao voltar para uma escala já visitada no mesmo formulário, o app restaurava a carga guardada mesmo quando ela era o padrão antigo — agora só restaura se a carga foi digitada como personalizada; se era padrão, preenche sempre o padrão vigente da data (EC 141/2026). A carga personalizada digitada continua sendo lembrada ao trocar de escala.
+- **Digitar o padrão volta a ser padrão:** digitar um valor igual ao padrão vigente da escala (ex.: 848 na 5x2 hoje, que é 8:48) não marca mais a carga como personalizada — ela passa a acompanhar sozinha as mudanças da EC 141 (8:48 até 15/12/2026, 8:24 de 16/12/2026, 8:00 de 16/12/2027). Digitar um valor diferente do padrão continua personalizado.
+- **Nota âmbar não sugere mais mudar a carga da 5x2/6x1:** quando a escala é 5x2 ou 6x1 e a carga é o padrão da escala, a nota do resumo do dia sugere ajustar só a saída, nunca a carga — para não induzir a digitar o líquido do dia como carga e travar a escala num valor personalizado. Na 12x36 ou com carga personalizada, a sugestão continua sendo ajustar a carga ou a saída.
+
 ## Novidades da 1.0.28
 
 - **Novo layout da tela "Sua empresa":** a tela agora é organizada em 4 blocos — **Identificação** (nome, cargo e escala), **Seu horário** (carga, dia de referência, horários e intervalo), **Regras do dia** (tolerância e limite mínimo de hora extra) e **Começo** (contagem e saldo inicial). Cada bloco tem uma frase simples explicando o que é. O primeiro bloco se chama "Identificação" para não repetir o título da tela ("Sua empresa").
