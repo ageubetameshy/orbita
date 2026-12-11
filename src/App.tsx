@@ -14,7 +14,7 @@ import {
 import {
   addDays, bankStartDate, calcDayForDate, countedDay, countsForBalance, dateKey, DEFAULT_SETTINGS, defaultLoadForScale, diffDays, dotColor,
   expectedMinutes, fmtHHMM, fmtLongDate, fmtMinutes, fmtShortDate, isBeforeCountStart, isFolga, MARK_LABEL,
-  nextPunchType, normalizeSettings, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, sanitizeStore, sumRange, toDigits, toMinutes,
+  minOvertimeOf, nextPunchType, normalizeSettings, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, sanitizeStore, sumRange, toDigits, toMinutes,
   uid, validateBackupData, WEEKDAYS, WEEKDAYS_SHORT,
 } from './ponto'
 import type { DayMark, MarkKind, Punch, PunchType, Scale, Settings } from './ponto'
@@ -695,7 +695,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.26'
+const APP_VERSION = '1.0.27'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -900,6 +900,9 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
       weeklyMinutes: s.weeklyMinutes.map((n) => Math.min(1440, Math.max(0, n))),
       breakMinutes: Math.max(0, s.breakMinutes),
       toleranceMinutes: Math.max(0, s.toleranceMinutes),
+      // Limite mínimo de hora extra (1.0.27): chavinha + duração 0:00–2:00.
+      minOvertimeEnabled: s.minOvertimeEnabled === true,
+      minOvertimeMinutes: Math.min(120, Math.max(0, Math.round(s.minOvertimeMinutes ?? 0))),
     }
     // Aviso quando a conta não fecha (1.0.24): o máximo trabalhado no dia
     // (saída − entrada − intervalo) tem de ser igual à carga — se não for,
@@ -1046,6 +1049,24 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
           <label>Tolerância (min)</label>
           <input type="number" value={s.toleranceMinutes} onChange={(e) => set('toleranceMinutes', Math.max(0, Number(e.target.value) || 0))} />
         </div>
+        {/* Limite mínimo de hora extra por dia (1.0.27): chavinha abaixo
+            da tolerância; desligada, não há limite (padrão). Ligada,
+            aparece o campo de duração — começa em 0:00 (neutro) e cada
+            empresa digita o seu limite. */}
+        <div className="field">
+          <div className="row between">
+            <div>
+              <label style={{ margin: 0 }}>Limite mínimo de hora extra por dia</label>
+              <div className="muted small">Só vira hora extra o que chegar a esse tempo no mesmo dia. Com 30 min: 29 min não geram nada; 30 min geram 30 min.</div>
+            </div>
+            <button type="button" role="switch" aria-checked={s.minOvertimeEnabled === true} aria-label="Limite mínimo de hora extra por dia" className={`switch${s.minOvertimeEnabled ? ' on' : ''}`} onClick={() => set('minOvertimeEnabled', !(s.minOvertimeEnabled === true))}>
+              <span className="knob" />
+            </button>
+          </div>
+        </div>
+        {s.minOvertimeEnabled === true && (
+          <RtlTimeField label="Tempo mínimo de hora extra (H:MIN)" value={s.minOvertimeMinutes ?? 0} max={120} onChange={(m) => set('minOvertimeMinutes', m)} />
+        )}
         <p className="muted">Entrada prevista e intervalo geram as sugestões de batidas do dia. O saldo do dia é trabalhado menos a carga esperada; saldos dentro da tolerância contam como zero.</p>
         <div className="field">
           <label>Saldo inicial do banco de horas</label>
@@ -1095,6 +1116,7 @@ function ReviewScreen({ settings, onBack, onConfirm }: { settings: Settings; onB
           <b>{settings.companyName}</b>
           {settings.role.trim() && <span>{settings.role}</span>}
           <span>{scaleLabel} · {carga} por dia de trabalho · entrada {settings.expectedIn} · intervalo {settings.breakMinutes} min</span>
+          <span>Limite mínimo de hora extra: {settings.minOvertimeEnabled ? `${settings.minOvertimeMinutes ?? 0} min` : 'desligado'}</span>
           <span className="reviewbadge">Empresa inicial</span>
         </div>
       </div>
@@ -1690,13 +1712,16 @@ function HojeScreen({
   // 07:57 = 2:33 trabalhados). Em outros dias, o período aberto soma 0.
   // Dia antes do início da contagem: sem contagem ao vivo, carga 0 e saldo 0.
   // O cálculo considera o pareamento da meia-noite (C1).
-  const calc = calcDayForDate(punches, viewedKey, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount)
+  const calc = calcDayForDate(punches, viewedKey, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount, minOvertimeOf(settings))
   // Dias passados mostram o saldo CONTADO (M5/M7): período aberto vale 0
   // até fechar (C3) e dia sem batida debita a carga (falta implícita).
   // O dia de hoje mostra o saldo ao vivo.
   const counted = !isToday && !beforeCount ? countedDay(punches, viewedKey, settings, now, mark) : null
   const dayBalance = counted ? counted.balance : calc.balance
   const dayOvertime = counted ? counted.overtime : calc.overtime
+  // Limite mínimo de hora extra (1.0.27): extra descartado pelo limite,
+  // para a notinha abaixo dos cartões do dia.
+  const dayDiscarded = counted ? counted.discardedOvertime : calc.discardedOvertime
   const nextType = nextPunchType(dayPunches)
   /** Batida que o usuário pediu para apagar: abre o diálogo de confirmação
    * "Tem certeza que deseja apagar essa batida?" (1.0.22). Antes era em
@@ -1807,6 +1832,9 @@ function HojeScreen({
         <div className="tile"><div className="label">Horas extras</div><div className="value">{fmtMinutes(dayOvertime)}</div></div>
       </div>
       <p className="center muted">{subParts.join(' · ')}</p>
+      {dayDiscarded > 0 && (
+        <p className="center muted">{dayDiscarded} min de extra não contados (abaixo do limite de {settings.minOvertimeMinutes ?? 0} min)</p>
+      )}
 
       <h3 style={{ margin: '8px 16px' }}>Batidas do dia</h3>
 
@@ -1944,7 +1972,7 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
           // nada: dot continua 'nenhuma' e o calc já zera antes da contagem.
           const beforeCount = isBeforeCountStart(key, settings)
           const dot = beforeCount ? 'nenhuma' : dotColor(dt, today, settings, punches, mark)
-          const calc = calcDayForDate(punches, key, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount)
+          const calc = calcDayForDate(punches, key, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount, minOvertimeOf(settings))
           const todayAbonado = isToday && mark && mark.kind !== 'falta' && !beforeCount
           // Folga automática sem batida: só o selo "Folga" — inclusive nos
           // dias antes da contagem (apagado). Com batida, mostra o

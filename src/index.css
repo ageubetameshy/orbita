@@ -111,6 +111,11 @@ input, select, textarea { font: inherit; color: inherit; }
 .nav button .ic svg { display: block; margin: 0 auto; }
 .field { margin-bottom: 14px; }
 .field label { display: block; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; }
+/* Chavinha (1.0.27): interruptor do limite mínimo de hora extra. */
+.switch { width: 52px; height: 30px; border-radius: 999px; background: #cbd5e1; border: none; padding: 3px; cursor: pointer; flex: none; }
+.switch .knob { display: block; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .15s ease; }
+.switch.on { background: #0B5ED7; }
+.switch.on .knob { transform: translateX(22px); }
 .field input, .field select, .field textarea { width: 100%; border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--surface); }
 .field textarea { resize: vertical; min-height: 70px; }
 .pills { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
