@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.21,
-versionCode 21). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.22,
+versionCode 22). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.21 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.22 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,7 +76,7 @@ isso o APK 1.0.21 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.21-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.22-apk**
    (`app-release.apk`).
 
 ## Backup no Google Drive (1.0.19)
@@ -119,6 +119,13 @@ Cadastro no Google Cloud já feito (2026-12-10) e em produção:
 Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
+
+## Novidades da 1.0.22
+
+- **"Obter localização" funcionando:** o botão do Novo registro agora usa o plugin de localização do Capacitor com a permissão do Android — se falhar (permissão negada ou localização desligada), mostra uma mensagem explicando o que verificar.
+- **Ordem do backup na nuvem:** na tela de Backup, a seção do Google Drive ficou Salvar no Google Drive, Restaurar do Google Drive e Desconectar.
+- **"Fazer backup" no menu de 3 traços:** o menu ganhou o item "Fazer backup" (primeiro da lista). Com a conta conectada, faz o backup no Drive na hora e mostra o status na barra superior; sem conta, abre a tela de Backup para conectar.
+- **Apagar batida com confirmação:** em vez de tocar duas vezes ("Toque de novo para apagar"), agora abre um diálogo "Tem certeza que deseja apagar essa batida?" com os botões Sim e Não.
 
 ## Novidades da 1.0.21
 
