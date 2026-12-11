@@ -5,6 +5,7 @@ import type { PluginListenerHandle } from '@capacitor/core'
 import { App as CapacitorApp } from '@capacitor/app'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
+import { Geolocation } from '@capacitor/geolocation'
 import {
   cloudBackupFileName, downloadLatestBackupFromDrive, getDriveEmail, isDriveConfigured,
   isDriveSignedIn, loadDriveMeta, saveDriveMeta, signInDrive, signOutDrive,
@@ -533,10 +534,11 @@ function Menu({ label, items }: { label: string; items: { label: string; onClick
  * internas, aparecia um segundo ⋯ cortado por baixo do cabeçalho. */
 /** Barra superior: à esquerda, o tile escuro arredondado aprovado (marca
  * branca sobre gradiente azul-marinho) + "Órbita"; à direita, o menu
- * hambúrguer com o mesmo dropdown (Ajustes / Sobre o Órbita), abrindo
- * alinhado à direita. "Configurar carga horária" saiu do menu (1.0.21):
- * já existe em Ajustes. */
-function TopBar({ onAbout, onAjustes, status }: { onAbout: () => void; onAjustes: () => void; status?: React.ReactNode }) {
+ * hambúrguer com o dropdown (Fazer backup / Ajustes / Sobre o Órbita),
+ * abrindo alinhado à direita. "Configurar carga horária" saiu do menu
+ * (1.0.21): já existe em Ajustes. "Fazer backup" entrou no menu (1.0.22):
+ * faz o backup no Drive na hora; sem conta, abre a tela de Backup. */
+function TopBar({ onAbout, onAjustes, onBackup, status }: { onAbout: () => void; onAjustes: () => void; onBackup: () => void; status?: React.ReactNode }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="topbar">
@@ -549,6 +551,7 @@ function TopBar({ onAbout, onAjustes, status }: { onAbout: () => void; onAjustes
         <button className="iconbtn menubtn" aria-label="Menu" onClick={() => setOpen((o) => !o)}><MenuIcon size={22} /></button>
         {open && (
           <div className="pop">
+            <button onClick={() => { setOpen(false); onBackup() }}><DownloadIcon size={18} />Fazer backup</button>
             <button onClick={() => { setOpen(false); onAjustes() }}><SlidersHorizontalIcon size={18} />Ajustes</button>
             <button onClick={() => { setOpen(false); onAbout() }}>Sobre o Órbita</button>
           </div>
@@ -614,7 +617,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.21'
+const APP_VERSION = '1.0.22'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -1182,6 +1185,10 @@ function NovoRegistro({
     editing?.lat != null && editing?.lng != null ? { lat: editing.lat, lng: editing.lng } : null,
   )
   const [locating, setLocating] = useState(false)
+  /** Falha ao obter a localização (permissão negada, GPS desligado, tempo
+   * esgotado): antes o erro era engolido em silêncio e o botão parecia não
+   * fazer nada (1.0.22). */
+  const [locError, setLocError] = useState<string | null>(null)
   const [note, setNote] = useState(editing?.note || '')
   const [photo, setPhoto] = useState<string | undefined>(editing?.photo)
   const [showTagInfo, setShowTagInfo] = useState(false)
@@ -1220,14 +1227,40 @@ function NovoRegistro({
     setTime(`${pad(Math.floor(m / 60))}:${pad(m % 60)}`)
   }
 
+  /** "Obter localização" (1.0.22): no APK, o navigator.geolocation não tem
+   * a permissão de localização do Android e falhava em silêncio. Agora usa
+   * o plugin @capacitor/geolocation: pede a permissão (ACCESS_FINE_LOCATION
+   * / ACCESS_COARSE_LOCATION, declaradas no manifest pelo patch-android.js)
+   * e só então lê a posição. Na web, continua o navigator.geolocation. Se
+   * falhar, mostra a mensagem em vez de não acontecer nada; a batida segue
+   * valendo sem as coordenadas. */
   async function getLocation() {
-    if (!navigator.geolocation) return
+    setLocError(null)
     setLocating(true)
-    navigator.geolocation.getCurrentPosition(
-      (pos) => { setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude }); setLocating(false) },
-      () => setLocating(false),
-      { enableHighAccuracy: true, timeout: 10000 },
-    )
+    try {
+      if (Capacitor.isNativePlatform()) {
+        const perm = await Geolocation.checkPermissions()
+        if (perm.location !== 'granted' && perm.coarseLocation !== 'granted') {
+          const req = await Geolocation.requestPermissions()
+          if (req.location !== 'granted' && req.coarseLocation !== 'granted') {
+            throw new Error('permission')
+          }
+        }
+        const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 10000 })
+        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+      } else if (navigator.geolocation) {
+        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10000 })
+        })
+        setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude })
+      } else {
+        throw new Error('unsupported')
+      }
+    } catch {
+      setLocError('Não foi possível obter a localização. Verifique se a localização do aparelho está ligada e se o Órbita tem permissão de localização.')
+    } finally {
+      setLocating(false)
+    }
   }
 
   async function onPhoto(file: File | undefined) {
@@ -1332,6 +1365,7 @@ function NovoRegistro({
           <button className="btn" onClick={getLocation} disabled={locating} style={{ width: '100%', marginBottom: 10 }}>
             <MapPinIcon size={18} /> {locating ? 'Obtendo localização…' : coords ? `Localização obtida (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})` : 'Obter localização'}
           </button>
+          {locError && <p className="small" role="alert" style={{ color: 'var(--red)', margin: '0 0 10px' }}>{locError}</p>}
           <div className="field">
             <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Nome do local (opcional) — ex.: Hospital, recepção" />
           </div>
@@ -1412,18 +1446,23 @@ function HojeScreen({
   // Dia antes do início da contagem: sem contagem ao vivo, carga 0 e saldo 0.
   const calc = calcDay(dayPunches, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount)
   const nextType = nextPunchType(dayPunches)
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  /** Batida que o usuário pediu para apagar: abre o diálogo de confirmação
+   * "Tem certeza que deseja apagar essa batida?" (1.0.22). Antes era em
+   * dois toques ("Toque de novo para apagar"). */
+  const [deleteTarget, setDeleteTarget] = useState<Punch | null>(null)
   const [viewPhoto, setViewPhoto] = useState<Punch | null>(null)
   const [attachTarget, setAttachTarget] = useState<string | null>(null)
 
-  // Botão voltar do Android: fecha o visualizador de foto e a janela de
-  // origem da foto antes de qualquer outra volta (o App volta de aba/tela
-  // quando este manipulador devolve false).
+  // Botão voltar do Android: fecha o diálogo de apagar batida, o
+  // visualizador de foto e a janela de origem da foto antes de qualquer
+  // outra volta (o App volta de aba/tela quando este manipulador devolve
+  // false).
   useEffect(() => registerAndroidBackHandler(() => {
+    if (deleteTarget) { setDeleteTarget(null); return true }
     if (viewPhoto) { setViewPhoto(null); return true }
     if (attachTarget) { setAttachTarget(null); return true }
     return false
-  }), [viewPhoto, attachTarget])
+  }), [viewPhoto, attachTarget, deleteTarget])
 
   // Banco de horas: saldo inicial + saldos dos dias de trabalho já fechados.
   // Dias de folga (carga 0) e períodos ainda em andamento não entram no banco —
@@ -1524,13 +1563,20 @@ function HojeScreen({
           }}><CameraIcon size={20} /></button>
           <button className="iconbtn" aria-label="Editar batida" onClick={() => onEditPunch(p)}><PencilIcon size={20} /></button>
           <Menu label="Mais opções da batida" items={[
-            { label: confirmDelete === p.id ? 'Toque de novo para apagar' : 'Apagar batida', danger: true, onClick: () => {
-              if (confirmDelete === p.id) { onDeletePunch(p.id); setConfirmDelete(null) }
-              else setConfirmDelete(p.id)
-            } },
+            { label: 'Apagar batida', danger: true, onClick: () => setDeleteTarget(p) },
           ]} />
         </div>
       ))}
+      {deleteTarget && (
+        <div className="sheet center" role="dialog" aria-label="Apagar batida" onClick={() => setDeleteTarget(null)}>
+          <div className="sheetcard" onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 8px' }}>Tem certeza que deseja apagar essa batida?</h3>
+            <p className="muted">{deleteTarget.time} · {PUNCH_LABEL[deleteTarget.type]}{deleteTarget.tag ? ` · ${deleteTarget.tag}` : ''}</p>
+            <button className="btn danger block" onClick={() => { onDeletePunch(deleteTarget.id); setDeleteTarget(null) }}>Sim</button>
+            <button className="btn primary block" onClick={() => setDeleteTarget(null)}>Não</button>
+          </div>
+        </div>
+      )}
       {attachTarget && (
         <PhotoSourceSheet
           onPick={(f) => { const id = attachTarget; setAttachTarget(null); void downscalePhoto(f).then((url) => onAttachPhoto(id, url)) }}
@@ -2036,13 +2082,13 @@ function AjustesScreen({
               <p className="muted">{cloudEmail ? `Conectado como ${cloudEmail}.` : lastDriveEmail ? `Última conta: ${lastDriveEmail} — toque em Conectar para continuar.` : 'Nenhuma conta conectada.'}</p>
               {cloudReconnecting && <p className="muted">Reconectando à conta Google…</p>}
               {cloudLastBackup && <p className="muted">Último backup na nuvem: {fmtCloudDate(cloudLastBackup)}</p>}
+              <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? <><span className="spinner small inline" />Salvando…</> : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
+              <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? <><span className="spinner small inline" />Restaurando…</> : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
               {cloudEmail ? (
                 <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? <><span className="spinner small inline" />Desconectando…</> : 'Desconectar'}</button>
               ) : (
                 <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? <><span className="spinner small inline" />Conectando…</> : 'Conectar conta Google'}<small>Mostra as contas Google do aparelho para escolher.</small></button>
               )}
-              <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? <><span className="spinner small inline" />Salvando…</> : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
-              <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? <><span className="spinner small inline" />Restaurando…</> : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
               {cloudMsg && <p className="muted">{cloudMsg}</p>}
             </>
           )}
@@ -2292,6 +2338,43 @@ export default function App() {
     }
   }
 
+  /** Envia o backup ao Drive agora e mostra o status na barra superior
+   * (Fazendo backup… → Backup feito às HH:MM / Falha no backup com ℹ).
+   * Usado pelo backup automático (markAuto=true) e pelo "Fazer backup" do
+   * menu (markAuto=false — não marca a data como backup automático, só
+   * atualiza o último backup na nuvem). Devolve 'no-account' quando não há
+   * conta nem a reconexão silenciosa conseguiu entrar, e 'busy' se já
+   * houver um backup em andamento. */
+  async function runDriveBackupNow(markAuto: boolean): Promise<'done' | 'error' | 'no-account' | 'busy'> {
+    if (autoBackupRunningRef.current) return 'busy'
+    autoBackupRunningRef.current = true
+    try {
+      if (!isDriveSignedIn()) {
+        const ok = await tryRestoreDriveSession()
+        if (!ok) return 'no-account'
+      }
+      showAutoStatus({ kind: 'running', text: 'Fazendo backup…' })
+      const text = await buildBackupJsonText()
+      const r = await uploadBackupToDrive(cloudBackupFileName(), text)
+      const savedAt = r.modifiedTime || new Date().toISOString()
+      if (markAuto) {
+        update((prev) => ({ ...prev, settings: { ...prev.settings, lastAutoBackupAt: savedAt } }))
+      }
+      const meta = loadDriveMeta()
+      saveDriveMeta({ ...meta, lastBackupAt: savedAt })
+      resetBackupReminder()
+      const d = new Date(savedAt)
+      showAutoStatus({ kind: 'done', text: `Backup feito às ${pad(d.getHours())}:${pad(d.getMinutes())}` })
+      return 'done'
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : 'Não foi possível concluir. Tente de novo.'
+      showAutoStatus({ kind: 'error', text: 'Falha no backup', detail })
+      return 'error'
+    } finally {
+      autoBackupRunningRef.current = false
+    }
+  }
+
   /** Backup automático (1.0.21): só com o app aberto. Verifica se o
    * intervalo escolhido passou desde o último backup e, se passou e a
    * conta estiver conectada (após a reconexão silenciosa), salva sozinho
@@ -2304,27 +2387,18 @@ export default function App() {
     const last = store.settings.lastAutoBackupAt || loadDriveMeta().lastBackupAt
     const intervalMs = mode === 'daily' ? 24 * 60 * 60 * 1000 : mode === 'weekly' ? 7 * 24 * 60 * 60 * 1000 : 30 * 24 * 60 * 60 * 1000
     if (last && Date.now() - new Date(last).getTime() < intervalMs) return
-    autoBackupRunningRef.current = true
-    try {
-      if (!isDriveSignedIn()) {
-        const ok = await tryRestoreDriveSession()
-        if (!ok) return
-      }
-      showAutoStatus({ kind: 'running', text: 'Fazendo backup…' })
-      const text = await buildBackupJsonText()
-      const r = await uploadBackupToDrive(cloudBackupFileName(), text)
-      const savedAt = r.modifiedTime || new Date().toISOString()
-      update((prev) => ({ ...prev, settings: { ...prev.settings, lastAutoBackupAt: savedAt } }))
-      const meta = loadDriveMeta()
-      saveDriveMeta({ ...meta, lastBackupAt: savedAt })
-      resetBackupReminder()
-      const d = new Date(savedAt)
-      showAutoStatus({ kind: 'done', text: `Backup feito às ${pad(d.getHours())}:${pad(d.getMinutes())}` })
-    } catch (e) {
-      const detail = e instanceof Error ? e.message : 'Não foi possível concluir. Tente de novo.'
-      showAutoStatus({ kind: 'error', text: 'Falha no backup', detail })
-    } finally {
-      autoBackupRunningRef.current = false
+    await runDriveBackupNow(true)
+  }
+
+  /** "Fazer backup" do menu de 3 traços (1.0.22): faz o backup no Drive na
+   * hora e mostra o status na barra superior. Sem conta (nem a reconexão
+   * silenciosa conseguiu), vai para Ajustes → Backup para conectar. */
+  async function runMenuBackup(): Promise<void> {
+    if (!configured) return
+    const result = await runDriveBackupNow(false)
+    if (result === 'no-account') {
+      setTab('ajustes')
+      setAjustesPanelRequest('backup')
     }
   }
 
@@ -2533,7 +2607,7 @@ export default function App() {
 
   return (
     <div className="app">
-      {!inAjPanel && <TopBar onAbout={() => setScreen('sobre')} onAjustes={() => setTab('ajustes')} status={autoStatus ? <AutoBackupStatus status={autoStatus} onInfo={() => setAutoStatusInfoOpen(true)} onDismiss={() => { setAutoStatus(null); setAutoStatusInfoOpen(false) }} /> : undefined} />}
+      {!inAjPanel && <TopBar onAbout={() => setScreen('sobre')} onAjustes={() => setTab('ajustes')} onBackup={() => void runMenuBackup()} status={autoStatus ? <AutoBackupStatus status={autoStatus} onInfo={() => setAutoStatusInfoOpen(true)} onDismiss={() => { setAutoStatus(null); setAutoStatusInfoOpen(false) }} /> : undefined} />}
 
       {tab === 'hoje' && (
         <HojeScreen
