@@ -63,9 +63,9 @@ if (!src.includes('signingConfigs {')) {
 
 // 3. Versão do app (a mesma da keystore fixa, para atualizar por cima do 1.0.17).
 // Regex (não valor fixo): se o android/ for gerado do zero vem 1 / "1.0"; se
-// for um android/ reaproveitado de versão anterior, também sobe para 30 / 1.0.30.
-src = src.replace(/versionCode \d+/, 'versionCode 30');
-src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.30"');
+// for um android/ reaproveitado de versão anterior, também sobe para 31 / 1.0.31.
+src = src.replace(/versionCode \d+/, 'versionCode 31');
+src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.31"');
 
 // 4. Usar a signingConfig release no buildType release.
 if (!src.includes('signingConfig signingConfigs.release')) {
@@ -80,7 +80,7 @@ if (!src.includes('signingConfig signingConfigs.release')) {
 }
 
 writeFileSync(FILE, src);
-console.log('patch-android: android/app/build.gradle atualizado (versionCode 30, versionName 1.0.30, signingConfigs release).');
+console.log('patch-android: android/app/build.gradle atualizado (versionCode 31, versionName 1.0.31, signingConfigs release).');
 
 // 5. Desligar o backup automático do Android no AndroidManifest.
 // O manifest gerado pelo Capacitor vem com android:allowBackup="true": ao
