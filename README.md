@@ -53,13 +53,13 @@ npm run preview # serve a versão de produção localmente
 
 ## Como gerar o APK no GitHub Actions (build limpo, assinado)
 
-O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.23,
-versionCode 23). A pasta `android/` **não** é versionada: o workflow
+O projeto usa Capacitor 7 (pacote `com.ageu.punchin`, versão 1.0.24,
+versionCode 24). A pasta `android/` **não** é versionada: o workflow
 `.github/workflows/build-apk.yml` gera ela no GitHub Actions com
 `npx cap add android` e aplica versão + assinatura com
 `tools/patch-android.js`. O workflow faz o build limpo na nuvem e
 assina o APK com a mesma keystore fixa das versões 1.0.3–1.0.5 — por
-isso o APK 1.0.23 instala por cima delas sem conflito de pacote.
+isso o APK 1.0.24 instala por cima delas sem conflito de pacote.
 
 1. Suba só os arquivos essenciais para o repositório (dá pelo upload
    web do GitHub, arquivo por arquivo): `package.json`,
@@ -76,7 +76,7 @@ isso o APK 1.0.23 instala por cima delas sem conflito de pacote.
    - `ANDROID_KEYSTORE_PASSWORD` — senha da keystore
    - `ANDROID_KEY_PASSWORD` — senha da chave
 3. Vá em **Actions → Build APK Órbita → Run workflow**.
-4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.23-apk**
+4. Quando terminar, baixe o APK em **Artifacts → Orbita-1.0.24-apk**
    (`app-release.apk`).
 
 ## Backup no Google Drive (1.0.19)
@@ -119,6 +119,13 @@ Cadastro no Google Cloud já feito (2026-12-10) e em produção:
 Depois disso, a verificação do OAuth pelo Google (para tirar o aviso de
 "app não verificado" no login) é um passo à parte, com a política de
 privacidade pública e um vídeo do fluxo funcionando.
+
+## Novidades da 1.0.24
+
+- **Botão "Conectar conta Google" destravado:** depois de desconectar, o botão voltava a ficar desabilitado para sempre (só remontando a tela ele funcionava). Agora o desconectar libera o botão na hora, igual aos outros botões do Drive.
+- **Saldo negativo não é mais "inválido":** o dia com sequência de batidas correta mas saldo negativo (ex.: trabalhou menos que a carga) não é mais classificado como inválido nem ganha bolinha vermelha no calendário — o valor do saldo continua em vermelho, que é o sinal do débito. Bolinha vermelha só para sequência de batidas quebrada, batida faltando ou falta.
+- **Aviso da carga 12x36:** na escala 12x36 com carga 12:00 e intervalo de 60 min, o máximo trabalhado é 11:00 e todo plantão ficava -1:00. A tela Hoje mostra um aviso único explicando isso, com o botão "Ajustar carga para 11:00" (muda a carga do dia de trabalho para 11:00 com um toque) e "Dispensar". A carga não é alterada sem o usuário pedir.
+- **Aviso ao salvar a empresa:** ao salvar "Sua empresa" (primeira abertura ou Ajustes → Configurar carga horária), se entrada, intervalo e saída não fecharem com a carga, o app avisa antes de salvar ("o máximo trabalhado é 11:00, mas a carga é 12:00 — todo dia ficará -1:00") e deixa voltar e corrigir ou salvar mesmo assim. Funciona para qualquer escala.
 
 ## Novidades da 1.0.23
 
