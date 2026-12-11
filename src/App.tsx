@@ -695,7 +695,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.27'
+const APP_VERSION = '1.0.28'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -841,6 +841,10 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   // Tela de revisão (só na primeira configuração): guarda os dados validados
   // até o usuário confirmar em "Concluir e começar a usar".
   const [review, setReview] = useState<Settings | null>(null)
+  // Saldo anterior recolhido (novo layout): só quem já tinha saldo antes
+  // do app toca em "Tenho saldo anterior?" — o valor continua guardado
+  // no estado e é salvo do mesmo jeito, aberto ou recolhido.
+  const [showInitialBalance, setShowInitialBalance] = useState(false)
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((p) => ({ ...p, [k]: v }))
   // m13: guarda a carga de cada escala ao sair dela, para restaurar ao
   // voltar — trocar de escala não descarta mais a carga personalizada.
@@ -940,8 +944,36 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
     else onSave(done)
   }
 
+  // Resumo do dia (novo layout): calculado ao vivo com os valores do
+  // formulário — entrada às saída, menos o intervalo, é o trabalhado por
+  // dia. É só exibição: nada muda no dado guardado.
+  const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+  const breakDiffMinutes = (start: string, end: string) => (toMinutes(end) - toMinutes(start) + 1440) % 1440
+  const formatBreakDuration = (min: number) => {
+    if (min % 60 === 0) return `${min / 60}h`
+    if (min > 60) return `${Math.floor(min / 60)}h${pad(min % 60)}`
+    return `${min} min`
+  }
+  const summaryBreak = TIME_RE.test(s.expectedBreakStart) && TIME_RE.test(s.expectedBreakEnd)
+    ? breakDiffMinutes(s.expectedBreakStart, s.expectedBreakEnd)
+    : null
+  const summarySpan = TIME_RE.test(s.expectedIn) && TIME_RE.test(s.expectedOut)
+    ? (toMinutes(s.expectedOut) - toMinutes(s.expectedIn) + 1440) % 1440
+    : null
+  const summaryNet = summaryBreak != null && summarySpan != null ? summarySpan - summaryBreak : null
+  const summaryLoads = s.scale === 'manual'
+    ? [...new Set(s.weeklyMinutes.filter((v) => v > 0))]
+    : [s.workdayMinutes]
+  const summaryMismatchLoad = summaryNet != null && summaryNet >= 0
+    ? summaryLoads.find((l) => l !== summaryNet)
+    : undefined
+  // Saída que zeraria o dia com a carga atual (entrada + carga + intervalo).
+  const summarySuggestedOut = summaryMismatchLoad != null && summaryBreak != null
+    ? fmtHHMM((toMinutes(s.expectedIn) + summaryMismatchLoad + summaryBreak) % 1440)
+    : null
+
   return (
-    <div className="app">
+    <div className="app setupapp">
       <div className="topbar">
         <button className="iconbtn" aria-label="Voltar" onClick={goBack}><ArrowLeftIcon size={20} /></button>
         <h1>Órbita</h1>
@@ -970,6 +1002,7 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
       {review ? (
         <ReviewScreen settings={review} onBack={() => setReview(null)} onConfirm={() => onSave(review)} />
       ) : (
+      <>
       <div className="setup">
         {firstRun && (
           <div className="steps" aria-label="Etapa 2 de 3">
@@ -978,116 +1011,177 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
         )}
         <h2>Sua empresa</h2>
         <p className="muted">{firstRun ? 'Antes de começar, configure sua empresa e sua carga horária.' : 'Nome, cargo e carga horária desta empresa.'}</p>
-        <div className="field">
-          <label>Nome da empresa *</label>
-          <input value={s.companyName} onChange={(e) => set('companyName', e.target.value)} placeholder="Ex.: Hospital São Raimundo" />
-        </div>
-        <div className="field">
-          <label>Seu cargo ou função (opcional)</label>
-          <input value={s.role} onChange={(e) => set('role', e.target.value)} placeholder="Ex.: Técnico de enfermagem" />
-        </div>
-        <div className="field">
-          <label>Escala de trabalho</label>
-          <div className="scalegrid">
-            {([
-              ['manual', 'Manual', 'Carga definida dia a dia da semana'],
-              ['5x2', '5x2', 'Segunda a sexta, folga sábado e domingo'],
-              ['6x1', '6x1', 'Seis dias de trabalho e um de folga'],
-              ['12x36', '12x36', '12h de trabalho por 36h de descanso'],
-            ] as [Scale, string, string][]).map(([v, t, d]) => (
-              <button key={v} type="button" className={`scalecard${s.scale === v ? ' active' : ''}`} onClick={() => changeScale(v)}>
-                <b>{t}</b><span>{d}</span>
-              </button>
-            ))}
+        <section className="formblock">
+          <h3>Identificação</h3>
+          <p className="muted blocksub">Quem é você e onde trabalha.</p>
+          <div className="field">
+            <label>Nome da empresa *</label>
+            <input value={s.companyName} onChange={(e) => set('companyName', e.target.value)} placeholder="Ex.: Hospital São Raimundo" />
           </div>
-        </div>
+          <div className="field">
+            <label>Seu cargo ou função (opcional)</label>
+            <input value={s.role} onChange={(e) => set('role', e.target.value)} placeholder="Ex.: Técnico de enfermagem" />
+          </div>
+          <div className="field">
+            <label>Escala de trabalho</label>
+            <div className="scalegrid">
+              {([
+                ['manual', 'Manual', 'Carga definida dia a dia da semana'],
+                ['5x2', '5x2', 'Segunda a sexta, folga sábado e domingo'],
+                ['6x1', '6x1', 'Seis dias de trabalho e um de folga'],
+                ['12x36', '12x36', '12h de trabalho por 36h de descanso'],
+              ] as [Scale, string, string][]).map(([v, t, d]) => (
+                <button key={v} type="button" className={`scalecard${s.scale === v ? ' active' : ''}`} onClick={() => changeScale(v)}>
+                  <b>{t}</b><span>{d}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
 
-        {s.scale === 'manual' ? (
-          <>
-            <h3>Carga horária por dia da semana</h3>
-            <p className="muted">Digite no formato 8:00. Use 0:00 nos dias de folga.</p>
-            {[1, 2, 3, 4, 5, 6, 0].map((dow) => (
-              <RtlTimeField key={dow} label={WEEKDAYS[dow]} value={week[dow]} onChange={(m) => setWeek(dow, m)} />
-            ))}
-          </>
-        ) : (
-          <>
-            <RtlTimeField key={`carga-${s.scale}`} label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => { set('workdayMinutes', m); set('customLoad', true) }} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
-            {(s.scale === '6x1' || s.scale === '12x36') && (
-              <div className="field">
-                <label>Dia de trabalho de referência</label>
-                <input type="date" value={s.anchorDate || dateKey(new Date())} onChange={(e) => set('anchorDate', e.target.value || null)} />
-                <div className="muted small">A escala alterna a partir deste dia de trabalho. Se não escolher, vale o dia de hoje.</div>
+        <section className="formblock">
+          <h3>Seu horário</h3>
+          <p className="muted blocksub">Sua carga e os horários que viram sugestões de batida.</p>
+          {s.scale === 'manual' ? (
+            <>
+              <h3 className="sub">Carga horária por dia da semana</h3>
+              <p className="muted">Digite no formato 8:00. Use 0:00 nos dias de folga.</p>
+              {[1, 2, 3, 4, 5, 6, 0].map((dow) => (
+                <RtlTimeField key={dow} label={WEEKDAYS[dow]} value={week[dow]} onChange={(m) => setWeek(dow, m)} />
+              ))}
+            </>
+          ) : (
+            <>
+              <RtlTimeField key={`carga-${s.scale}`} label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => { set('workdayMinutes', m); set('customLoad', true) }} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
+              {(s.scale === '6x1' || s.scale === '12x36') && (
+                <div className="field">
+                  <label>Dia de trabalho de referência</label>
+                  <input type="date" value={s.anchorDate || dateKey(new Date())} onChange={(e) => set('anchorDate', e.target.value || null)} />
+                  <div className="muted small">A escala alterna a partir deste dia de trabalho. Se não escolher, vale o dia de hoje.</div>
+                </div>
+              )}
+            </>
+          )}
+
+          <div className="timegrid">
+            <div className="field">
+              <label>Entrada prevista</label>
+              <input type="time" value={s.expectedIn} onChange={(e) => set('expectedIn', e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Início do intervalo</label>
+              <input type="time" value={s.expectedBreakStart} onChange={(e) => set('expectedBreakStart', e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Volta prevista</label>
+              <input type="time" value={s.expectedBreakEnd} onChange={(e) => set('expectedBreakEnd', e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Saída prevista</label>
+              <input type="time" value={s.expectedOut} onChange={(e) => set('expectedOut', e.target.value)} />
+            </div>
+          </div>
+          <div className="field">
+            <label>Duração do intervalo (min)</label>
+            <input type="number" value={s.breakMinutes} onChange={(e) => set('breakMinutes', Math.max(0, Number(e.target.value) || 0))} />
+            <div className="muted small">Quanto tempo dura a sua pausa.</div>
+          </div>
+          <div className="daysummary">
+            {summaryNet != null && summaryNet >= 0 && summaryBreak != null ? (
+              <p>
+                <b>Resumo do dia:</b> {s.expectedIn} às {s.expectedOut},{' '}
+                {summaryBreak > 0 ? `menos ${formatBreakDuration(summaryBreak)} de intervalo` : 'sem intervalo'}{' '}
+                = {fmtMinutes(summaryNet)} trabalhados por dia.
+              </p>
+            ) : summaryNet != null ? (
+              <p>
+                <b>Resumo do dia:</b> confira os horários — o intervalo é maior que o tempo entre a entrada e a saída.
+              </p>
+            ) : (
+              <p className="muted">
+                <b style={{ color: 'var(--text)' }}>Resumo do dia:</b> preencha entrada, início do intervalo, volta e saída para ver a conta.
+              </p>
+            )}
+            {summaryMismatchLoad != null && summaryNet != null && (
+              <p className="amber">
+                {s.scale === 'manual' && summaryLoads.length > 1
+                  ? `A carga varia por dia da semana (${summaryLoads.map((l) => fmtMinutes(l)).join(', ')}), então esse horário não fecha com todos os dias.`
+                  : `A carga é ${fmtMinutes(summaryMismatchLoad)} — todo dia fica ${fmtMinutes(summaryNet - summaryMismatchLoad)}. Para zerar, ajuste a carga para ${fmtMinutes(summaryNet)} ou a saída para ${summarySuggestedOut}.`}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <section className="formblock">
+          <h3>Regras do dia</h3>
+          <p className="muted blocksub">Como o saldo do dia é contado.</p>
+          <div className="field">
+            <label>Tolerância (min)</label>
+            <input type="number" value={s.toleranceMinutes} onChange={(e) => set('toleranceMinutes', Math.max(0, Number(e.target.value) || 0))} />
+            <div className="muted small">Diferenças de até {s.toleranceMinutes} min contam como zero.</div>
+          </div>
+          {/* Limite mínimo de hora extra por dia (1.0.27): chavinha abaixo
+              da tolerância; desligada, não há limite (padrão). Ligada,
+              aparece o campo de duração — começa em 0:00 (neutro) e cada
+              empresa digita o seu limite. */}
+          <div className="field">
+            <div className="row between">
+              <div>
+                <label style={{ margin: 0 }}>Limite mínimo de hora extra por dia</label>
+                <div className="muted small">Só vira hora extra o que chegar a esse tempo no mesmo dia. Com 30 min: 29 min não geram nada; 30 min geram 30 min.</div>
+              </div>
+              <button type="button" role="switch" aria-checked={s.minOvertimeEnabled === true} aria-label="Limite mínimo de hora extra por dia" className={`switch${s.minOvertimeEnabled ? ' on' : ''}`} onClick={() => set('minOvertimeEnabled', !(s.minOvertimeEnabled === true))}>
+                <span className="knob" />
+              </button>
+            </div>
+          </div>
+          {s.minOvertimeEnabled === true && (
+            <RtlTimeField label="Tempo mínimo de hora extra (H:MIN)" value={s.minOvertimeMinutes ?? 0} max={120} onChange={(m) => set('minOvertimeMinutes', m)} />
+          )}
+          <p className="muted" style={{ borderTop: '1px solid var(--border)', paddingTop: 12, margin: 0 }}>O saldo do dia é o trabalhado menos a carga. Dentro da tolerância, conta como zero.</p>
+        </section>
+
+        <section className="formblock">
+          <h3>Começo</h3>
+          <p className="muted blocksub">Só precisa mexer aqui uma vez.</p>
+          <div className="field">
+            <label>Contagem começa em (opcional)</label>
+            <div className="row">
+              <input type="date" value={s.countFrom || ''} onChange={(e) => set('countFrom', e.target.value || null)} style={{ flex: 1 }} />
+              {s.countFrom && <button className="btn" type="button" onClick={() => set('countFrom', null)}>Limpar</button>}
+            </div>
+            <div className="muted small">Dias antes desta data ficam com carga 0 e não entram no saldo.</div>
+          </div>
+          <div className="field divtop">
+            <button type="button" className="disclosure" aria-expanded={showInitialBalance} onClick={() => setShowInitialBalance((v) => !v)}>
+              <span>
+                <b>Tenho saldo anterior?</b>
+                <span className="muted small">Toque para lançar um saldo que já existia antes de começar.</span>
+              </span>
+              <span className="chev" style={{ transform: showInitialBalance ? 'rotate(90deg)' : undefined }}><ChevronRightIcon size={20} /></span>
+            </button>
+            {showInitialBalance && (
+              <div style={{ marginTop: 12 }}>
+                <p className="muted">É quanto o seu banco de horas já tinha quando você começou a usar o Órbita. Se começou do zero, deixe em 0:00.</p>
+                <div className="field">
+                  <label>Saldo inicial do banco de horas</label>
+                  <div className="row">
+                    <button type="button" className={`btn${s.initialBalanceMinutes >= 0 ? ' primary' : ''}`} style={{ flex: 1 }} onClick={() => set('initialBalanceMinutes', Math.abs(s.initialBalanceMinutes))}>+ Positivo</button>
+                    <button type="button" className={`btn${s.initialBalanceMinutes < 0 ? ' primary' : ''}`} style={{ flex: 1 }} onClick={() => set('initialBalanceMinutes', -Math.abs(s.initialBalanceMinutes))}>− Negativo</button>
+                  </div>
+                  <div className="muted small">Positivo = horas a seu favor. Negativo = horas que você deve.</div>
+                </div>
+                <RtlTimeField label="Valor do saldo inicial (H:MIN)" value={Math.abs(s.initialBalanceMinutes)} max={5999} onChange={(m) => set('initialBalanceMinutes', s.initialBalanceMinutes < 0 ? -m : m)} />
               </div>
             )}
-          </>
-        )}
-
-        <h3>Horários previstos</h3>
-        <p className="muted">Aparecem como sugestões na tela do dia.</p>
-        <div className="field">
-          <label>Entrada prevista</label>
-          <input type="time" value={s.expectedIn} onChange={(e) => set('expectedIn', e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Intervalo previsto</label>
-          <input type="time" value={s.expectedBreakStart} onChange={(e) => set('expectedBreakStart', e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Volta prevista</label>
-          <input type="time" value={s.expectedBreakEnd} onChange={(e) => set('expectedBreakEnd', e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Saída prevista</label>
-          <input type="time" value={s.expectedOut} onChange={(e) => set('expectedOut', e.target.value)} />
-        </div>
-        <div className="field">
-          <label>Intervalo (min)</label>
-          <input type="number" value={s.breakMinutes} onChange={(e) => set('breakMinutes', Math.max(0, Number(e.target.value) || 0))} />
-        </div>
-        <div className="field">
-          <label>Tolerância (min)</label>
-          <input type="number" value={s.toleranceMinutes} onChange={(e) => set('toleranceMinutes', Math.max(0, Number(e.target.value) || 0))} />
-        </div>
-        {/* Limite mínimo de hora extra por dia (1.0.27): chavinha abaixo
-            da tolerância; desligada, não há limite (padrão). Ligada,
-            aparece o campo de duração — começa em 0:00 (neutro) e cada
-            empresa digita o seu limite. */}
-        <div className="field">
-          <div className="row between">
-            <div>
-              <label style={{ margin: 0 }}>Limite mínimo de hora extra por dia</label>
-              <div className="muted small">Só vira hora extra o que chegar a esse tempo no mesmo dia. Com 30 min: 29 min não geram nada; 30 min geram 30 min.</div>
-            </div>
-            <button type="button" role="switch" aria-checked={s.minOvertimeEnabled === true} aria-label="Limite mínimo de hora extra por dia" className={`switch${s.minOvertimeEnabled ? ' on' : ''}`} onClick={() => set('minOvertimeEnabled', !(s.minOvertimeEnabled === true))}>
-              <span className="knob" />
-            </button>
           </div>
-        </div>
-        {s.minOvertimeEnabled === true && (
-          <RtlTimeField label="Tempo mínimo de hora extra (H:MIN)" value={s.minOvertimeMinutes ?? 0} max={120} onChange={(m) => set('minOvertimeMinutes', m)} />
-        )}
-        <p className="muted">Entrada prevista e intervalo geram as sugestões de batidas do dia. O saldo do dia é trabalhado menos a carga esperada; saldos dentro da tolerância contam como zero.</p>
-        <div className="field">
-          <label>Saldo inicial do banco de horas</label>
-          <div className="row">
-            <button type="button" className={`btn${s.initialBalanceMinutes >= 0 ? ' primary' : ''}`} style={{ flex: 1 }} onClick={() => set('initialBalanceMinutes', Math.abs(s.initialBalanceMinutes))}>+ Positivo</button>
-            <button type="button" className={`btn${s.initialBalanceMinutes < 0 ? ' primary' : ''}`} style={{ flex: 1 }} onClick={() => set('initialBalanceMinutes', -Math.abs(s.initialBalanceMinutes))}>− Negativo</button>
-          </div>
-          <div className="muted small">O saldo inicial entra no banco de horas. Use “Negativo” quando o banco começa devendo.</div>
-        </div>
-        <RtlTimeField label="Valor do saldo inicial (H:MIN)" value={Math.abs(s.initialBalanceMinutes)} max={5999} onChange={(m) => set('initialBalanceMinutes', s.initialBalanceMinutes < 0 ? -m : m)} />
-        <div className="field">
-          <label>Contagem começa em (opcional)</label>
-          <div className="row">
-            <input type="date" value={s.countFrom || ''} onChange={(e) => set('countFrom', e.target.value || null)} style={{ flex: 1 }} />
-            {s.countFrom && <button className="btn" type="button" onClick={() => set('countFrom', null)}>Limpar</button>}
-          </div>
-          <div className="muted small">Dias antes desta data ficam com carga 0 e não entram no saldo.</div>
-        </div>
+        </section>
+      </div>
+      <div className="stickyfoot">
         {error && <p className="warn">{error}</p>}
         <button className="punchbtn" onClick={save}>{firstRun ? 'Revisar' : 'Salvar'}</button>
       </div>
+      </>
       )}
     </div>
   )

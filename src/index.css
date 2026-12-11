@@ -157,6 +157,35 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 .bar { height: 10px; background: var(--accent); border-radius: 999px; }
 .warn { color: var(--red); font-size: 13px; }
 .setup { padding: 8px 16px 24px; }
+/* Novo layout da tela "Sua empresa" (4 blocos): cartão branco com título e
+   frase de abertura — Identificação, Seu horário, Regras do dia e Começo. */
+.formblock { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
+.formblock h3 { font-size: 18px; margin: 0 0 2px; }
+.formblock h3.sub { font-size: 15px; margin: 0 0 4px; }
+.formblock .blocksub { color: var(--dim); font-size: 13px; margin: 0 0 16px; }
+.formblock .field:last-child { margin-bottom: 0; }
+.formblock .divtop { border-top: 1px solid var(--border); padding-top: 14px; }
+/* Grade 2x2 dos horários previstos (Entrada, Início do intervalo, Volta, Saída). */
+.timegrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.timegrid .field { margin-bottom: 0; }
+/* Resumo do dia (só exibição): entrada às saída, menos o intervalo. */
+.daysummary { background: #eaf2fe; border: 1px solid #d6e4fa; border-radius: 12px; padding: 12px; font-size: 14px; line-height: 1.5; }
+.daysummary p { margin: 0; }
+.daysummary .amber { background: #fff3cd; color: #7a5b00; border-radius: 10px; padding: 8px 10px; font-size: 12px; line-height: 1.5; margin: 8px 0 0; }
+/* Rodapé fixo do formulário: o botão Salvar/Revisar fica sempre visível
+   ao rolar. A tela "Sua empresa" abre em tela cheia, sem a navegação
+   inferior, então o rodapé encosta no fim da tela (com a área segura). */
+.stickyfoot { position: sticky; bottom: 0; z-index: 30; background: var(--bg); border-top: 1px solid var(--border); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+.stickyfoot .punchbtn { margin-top: 0; }
+.stickyfoot .warn { margin: 0 0 8px; }
+/* "Tenho saldo anterior?": linha que abre/recolhe o saldo inicial. */
+.disclosure { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; background: none; border: none; padding: 0; text-align: left; }
+.disclosure b { display: block; font-size: 15px; }
+.disclosure .chev { flex: none; color: var(--dim); display: flex; transition: transform .15s ease; }
+.disclosure .chev svg { display: block; }
+/* A tela "Sua empresa" abre em tela cheia, sem navegação inferior: sem o
+   respiro de 96px do rodapé das outras telas. */
+.app.setupapp { padding-bottom: 0; }
 .setup h2 { font-size: 24px; margin: 8px 0 4px; }
 /* Linhas dos Ajustes — exatamente como na plataforma: linha branca, borda #dddcd6,
    cantos rounded-3xl, círculo 44x44 com ícone de linha de 20px, seta cinza à direita */
