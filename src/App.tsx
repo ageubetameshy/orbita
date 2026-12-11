@@ -12,9 +12,9 @@ import {
   tryRestoreDriveSession, uploadBackupToDrive,
 } from './drive'
 import {
-  addDays, calcDay, countsForBalance, dateKey, DEFAULT_SETTINGS, diffDays, dotColor,
+  addDays, calcDay, countsForBalance, dateKey, DEFAULT_SETTINGS, defaultLoadForScale, diffDays, dotColor,
   expectedMinutes, fmtHHMM, fmtLongDate, fmtMinutes, fmtShortDate, isBeforeCountStart, isFolga, MARK_LABEL,
-  nextPunchType, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, toMinutes,
+  nextPunchType, normalizeSettings, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, toDigits, toMinutes,
   uid, WEEKDAYS, WEEKDAYS_SHORT,
 } from './ponto'
 import type { DayMark, MarkKind, Punch, PunchType, Scale, Settings } from './ponto'
@@ -53,7 +53,7 @@ function loadStore(): Store {
     const raw = localStorage.getItem(LS_KEY)
     if (raw) {
       const p = JSON.parse(raw) as Store
-      return { settings: { ...DEFAULT_SETTINGS, ...p.settings }, punches: p.punches || [], marks: p.marks || [] }
+      return { settings: normalizeSettings(p.settings as Settings), punches: p.punches || [], marks: p.marks || [] }
     }
   } catch { /* ignora backup corrompido e começa zerado */ }
   return { settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] }
@@ -497,16 +497,58 @@ function SlidersHorizontalIcon({ size = 22 }: { size?: number }) {
   )
 }
 
-/** Campo de hora com digitação da direita para a esquerda (1 -> 0:01, 1200 -> 12:00). */
+/** Campo de hora com digitação da direita para a esquerda (1 -> 0:01, 1200 -> 12:00).
+ * Guarda os dígitos digitados num buffer próprio (1.0.25). Antes, o campo lia
+ * o texto já formatado da tela a cada tecla — e a formatação transforma
+ * minutos em horas (80 min viram "01:20"), o que corrompia os dígitos na
+ * tecla seguinte. Por isso digitar 800 virava 12:00, 848 virava 12:48 e
+ * 720 virava 11:20; só 1200 (o exemplo do texto de ajuda) funcionava. */
 function RtlTimeField({ label, value, onChange, hint }: { label: string; value: number; onChange: (min: number) => void; hint?: string }) {
+  const [digits, setDigits] = useState(() => toDigits(value))
+  const shown = fmtHHMM(rtlMinutes(digits))
+  function apply(next: string) {
+    const d = next.replace(/\D/g, '').slice(-4)
+    setDigits(d)
+    onChange(rtlMinutes(d))
+  }
   return (
     <div className="field">
       <label>{label}</label>
       <input
         inputMode="numeric"
-        value={fmtHHMM(value)}
+        value={shown}
         onChange={(e) => {
-          onChange(rtlMinutes(e.target.value.replace(/\D/g, '')))
+          const raw = e.target.value.replace(/\D/g, '')
+          const prev = shown.replace(/\D/g, '')
+          if (!raw) { apply(''); return }
+          if (raw.length > prev.length + 1) { apply(raw); return } // colou um valor
+          if (raw.length > prev.length) {
+            // Tecla digitada: descobre qual dígito entrou e soma ao buffer.
+            let added = raw.slice(-1)
+            if (!raw.startsWith(prev)) {
+              for (let i = 0; i < raw.length && i < prev.length; i++) {
+                if (raw[i] !== prev[i]) { added = raw[i]; break }
+              }
+            }
+            apply((digits + added).slice(-4))
+            return
+          }
+          if (raw.length < prev.length) {
+            if (prev.startsWith(raw)) {
+              // Apagou do fim: tira do buffer os dígitos apagados.
+              const n = prev.length - raw.length
+              apply(n >= digits.length ? '' : digits.slice(0, -n))
+            } else {
+              apply(raw) // selecionou tudo e digitou por cima
+            }
+            return
+          }
+          // Mesmo tamanho, dígito trocado: trata como tecla nova.
+          let added = raw.slice(-1)
+          for (let i = 0; i < raw.length; i++) {
+            if (raw[i] !== prev[i]) { added = raw[i]; break }
+          }
+          apply((digits + added).slice(-4))
         }}
         placeholder="0:00"
       />
@@ -622,7 +664,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.24'
+const APP_VERSION = '1.0.25'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -759,7 +801,7 @@ function WelcomeScreen({ onStart }: { onStart: () => void }) {
 // Tela "Sua empresa" — configuração inicial e edição (Ajustes -> Carga horária)
 // ---------------------------------------------------------------------------
 function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Settings; onSave: (s: Settings) => void; firstRun?: boolean; onBack?: () => void }) {
-  const [s, setS] = useState<Settings>(settings)
+  const [s, setS] = useState<Settings>(() => normalizeSettings(settings))
   const [error, setError] = useState('')
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
   // Aviso "a carga não fecha" (1.0.24): guarda os dados validados até o
@@ -769,6 +811,17 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   // até o usuário confirmar em "Concluir e começar a usar".
   const [review, setReview] = useState<Settings | null>(null)
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((p) => ({ ...p, [k]: v }))
+  // Troca de escala (1.0.25): a carga passa a vir preenchida com o padrão
+  // da nova escala (5x2 → 8:48, 6x1 → 7:20, 12x36 → 12:00, na data de hoje).
+  // Antes, trocar de escala mantinha a carga da escala anterior (ex.: 5x2
+  // ficava com 12:00 da 12x36) e o campo nem deixava corrigir. Na Manual a
+  // carga é por dia da semana e fica como está. A carga pode ser editada
+  // depois; ao digitar, ela vira personalizada (customLoad).
+  function changeScale(v: Scale) {
+    if (v === s.scale) return
+    if (v === 'manual') { set('scale', v); return }
+    setS((p) => ({ ...p, scale: v, workdayMinutes: defaultLoadForScale(v, new Date()), customLoad: false }))
+  }
   const week = [...s.weeklyMinutes]
   const setWeek = (i: number, min: number) => { week[i] = min; set('weeklyMinutes', week) }
 
@@ -878,7 +931,7 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
               ['6x1', '6x1', 'Seis dias de trabalho e um de folga'],
               ['12x36', '12x36', '12h de trabalho por 36h de descanso'],
             ] as [Scale, string, string][]).map(([v, t, d]) => (
-              <button key={v} type="button" className={`scalecard${s.scale === v ? ' active' : ''}`} onClick={() => set('scale', v)}>
+              <button key={v} type="button" className={`scalecard${s.scale === v ? ' active' : ''}`} onClick={() => changeScale(v)}>
                 <b>{t}</b><span>{d}</span>
               </button>
             ))}
@@ -895,7 +948,7 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
           </>
         ) : (
           <>
-            <RtlTimeField label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => set('workdayMinutes', m)} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
+            <RtlTimeField key={`carga-${s.scale}`} label="Carga horária do dia de trabalho (H:MIN)" value={s.workdayMinutes} onChange={(m) => { set('workdayMinutes', m); set('customLoad', true) }} hint={`Equivale a ${fmtMinutes(s.workdayMinutes)} por dia trabalhado.`} />
             {(s.scale === '6x1' || s.scale === '12x36') && (
               <div className="field">
                 <label>Dia de trabalho de referência</label>
@@ -2548,7 +2601,7 @@ export default function App() {
       if (!Array.isArray(data.punches)) return 'invalid'
       if (!opts?.skipConfirm && !window.confirm('Importar este backup substitui todos os dados atuais. Continuar?')) return 'cancelled'
       setStore({
-        settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
+        settings: normalizeSettings(data.settings as Settings),
         punches: data.punches,
         marks: Array.isArray(data.marks) ? data.marks : [],
       })

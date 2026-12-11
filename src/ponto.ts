@@ -22,6 +22,12 @@ export interface Settings {
   weeklyMinutes: number[]
   /** Carga do dia de trabalho (min) nas escalas 5x2, 6x1 e 12x36. */
   workdayMinutes: number
+  /** true quando o usuário digitou a carga manualmente (1.0.25): nesse caso
+   * a carga digitada vale para todos os dias. Sem isso, 5x2 e 6x1 usam a
+   * carga padrão em vigor na data do dia (EC 141/2026). Ausente em backups
+   * antigos: a migração considera personalizada só se o valor não for
+   * nenhum dos padrões da escala. */
+  customLoad?: boolean
   expectedIn: string // "08:00"
   expectedBreakStart: string // "12:00"
   expectedBreakEnd: string // "13:00"
@@ -153,6 +159,51 @@ export function rtlMinutes(digits: string): number {
   return Math.floor(n / 100) * 60 + (n % 100)
 }
 
+/** minutos -> dígitos "HHMM" de 4 posições (ex.: 528 -> "0848", 720 -> "1200"). */
+export function toDigits(min: number): string {
+  const v = Math.max(0, Math.round(min))
+  return `${pad(Math.floor(v / 60))}${pad(v % 60)}`.slice(-4)
+}
+
+/**
+ * Carga diária padrão (min) das escalas 5x2 e 6x1 conforme a data (EC 141/2026):
+ * até 15/12/2026 valem 44h semanais; de 16/12/2026 a 15/12/2027, 42h;
+ * a partir de 16/12/2027, 40h — sem redução salarial.
+ * 5x2: 8:48 / 8:24 / 8:00 (semanal ÷ 5). 6x1: 7:20 / 7:00 / 6:40 (semanal ÷ 6).
+ * Fonte: relatório de pesquisa carga-horaria-12x36-clt-intervalo-20261211-0207.
+ * A redução nunca é retroativa: cada dia usa o padrão em vigor na sua data.
+ */
+export function standardLoad(scale: '5x2' | '6x1', date: Date): number {
+  const key = dateKey(date)
+  if (key <= '2026-12-15') return scale === '5x2' ? 528 : 440
+  if (key <= '2027-12-15') return scale === '5x2' ? 504 : 420
+  return scale === '5x2' ? 480 : 400
+}
+
+/** Carga padrão (min) ao trocar para uma escala fixa, na data de hoje. */
+export function defaultLoadForScale(scale: Scale, date: Date): number {
+  if (scale === '5x2' || scale === '6x1') return standardLoad(scale, date)
+  if (scale === '12x36') return 720
+  return 480 // manual: não usado (a carga é por dia da semana)
+}
+
+/**
+ * Normaliza configurações carregadas (1.0.25): completa com os padrões e
+ * migra a flag customLoad nos dados antigos. Um valor antigo é considerado
+ * personalizado só quando não é nenhum dos padrões da escala; se for um
+ * padrão, o app passa a acompanhar a transição da EC 141 por data.
+ * Para quem não personalizou, a carga guardada acompanha o padrão em vigor hoje.
+ */
+export function normalizeSettings(s: Settings): Settings {
+  const out = { ...DEFAULT_SETTINGS, ...s }
+  if (out.scale === '5x2' || out.scale === '6x1') {
+    const standards = out.scale === '5x2' ? [528, 504, 480] : [440, 420, 400]
+    if (out.customLoad === undefined) out.customLoad = !standards.includes(out.workdayMinutes)
+    if (!out.customLoad) out.workdayMinutes = standardLoad(out.scale, new Date())
+  }
+  return out
+}
+
 export function fmtShortDate(key: string): string {
   const d = parseDateKey(key)
   return `${WEEKDAYS_SHORT[d.getDay()].toLowerCase().replace('dom', 'dom').replace('seg', 'seg')}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}`
@@ -170,14 +221,20 @@ export function expectedMinutes(date: Date, s: Settings): number {
     case 'manual':
       return s.weeklyMinutes[dow] ?? 0
     case '5x2':
-      return dow === 0 || dow === 6 ? 0 : s.workdayMinutes
+      if (dow === 0 || dow === 6) return 0
+      // Sem carga personalizada, o dia usa o padrão em vigor na sua data
+      // (EC 141/2026: 8:48 até 15/12/2026, 8:24 até 15/12/2027, 8:00 depois).
+      return s.customLoad ? s.workdayMinutes : standardLoad('5x2', date)
     case '6x1': {
-      if (!s.anchorDate) return s.workdayMinutes
+      // Sem carga personalizada, o dia usa o padrão em vigor na sua data
+      // (EC 141/2026: 7:20 até 15/12/2026, 7:00 até 15/12/2027, 6:40 depois).
+      const load = s.customLoad ? s.workdayMinutes : standardLoad('6x1', date)
+      if (!s.anchorDate) return load
       const diff = diffDays(date, parseDateKey(s.anchorDate))
       // Módulo positivo: dias antes da âncora seguem o mesmo ciclo
       // (06/12 é dia de trabalho mesmo com âncora em 08/12).
       const mod = ((diff % 7) + 7) % 7
-      return mod === 6 ? 0 : s.workdayMinutes
+      return mod === 6 ? 0 : load
     }
     case '12x36': {
       if (!s.anchorDate) return s.workdayMinutes
