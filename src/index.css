@@ -1,7 +1,7 @@
 /* Tema igual ao da plataforma Órbita atual (levantado da plataforma):
    fundo #f4f4f2, âmbar #ffc107, azul vivo da logo #0B5ED7 nos botões e
-   destaques (o azul-marinho #0b1c52 é a cor dos textos/rótulos e dos
-   traços do menu; o #04122E só existe no gradiente do tile da
+   destaques (o azul vivo #0B5ED7 é também a cor dos textos/rótulos e dos
+   traços do menu desde a 1.0.23 — antes era o azul-marinho escuro; o #04122E só existe no gradiente do tile da
    logo — nunca em botões nem em textos), verde #15803d, vermelho #dc2626, fonte Archivo.
    O roxo #50409a só permanece nas marcações DENTRO do calendário
    (bolinhas/selos de atestado, folga, férias e feriado) — ver --purple-soft. */
@@ -18,7 +18,7 @@
   --purple: #0B5ED7; /* azul da logo — botões e destaques FORA do calendário */
   --purple-soft: #50409a; /* roxo SÓ do calendário (dia abonado hoje) — não trocar */
   --on-purple: #ffffff;
-  --gold: #0b1c52; /* era dourado #7a5b00 — agora azul-marinho #0b1c52 */
+  --gold: #0B5ED7; /* era dourado #7a5b00 — agora o azul vivo da marca (1.0.23) */
   --green: #15803d;
   --red: #dc2626;
   --neg: #dc2626;
@@ -112,7 +112,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .pill.active { background: var(--accent); border-color: var(--accent); }
 .timectrl { display: flex; align-items: center; gap: 8px; justify-content: center; }
 .timectrl .timebox { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px; padding: 8px 18px; background: var(--surface); }
-.timectrl .timebox span { font-size: 30px; font-weight: 800; color: #0b1c52; } /* era dourado #8a6d00 */
+.timectrl .timebox span { font-size: 30px; font-weight: 800; color: #0B5ED7; } /* era dourado #8a6d00 */
 /* O timebox agora é um <button> clicável (abre o seletor de hora): sem isso,
    a regra geral abaixo o espremia num círculo de 44px. */
 .timectrl button.timebox { width: auto; height: auto; border-radius: 999px; padding: 8px 18px; cursor: pointer; }
@@ -184,8 +184,8 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 .brandname b { font-size: 19px; color: #0B5ED7; }
 .brandname small { font-size: 12px; color: var(--dim); }
 /* Botão hambúrguer do topo: sem círculo, sem fundo, sem degradê — só os
- * 3 traços, na cor azul-marinho sólida #0b1c52 (era #04122E). Os demais .iconbtn não mudam. */
-.topbar .menu .menubtn { background: transparent; border: none; border-radius: 0; box-shadow: none; color: #0b1c52; } /* era #04122E */
+ * 3 traços, na cor azul vivo sólida #0B5ED7 (era #04122E, depois azul-marinho escuro). Os demais .iconbtn não mudam. */
+.topbar .menu .menubtn { background: transparent; border: none; border-radius: 0; box-shadow: none; color: #0B5ED7; } /* era #04122E */
 .sobrelogo-img { width: 160px; max-width: 56%; height: auto; display: block; margin: 16px auto 8px; }
 .sobre h2 { font-size: 26px; margin: 0 0 8px; }
 .sobre h3 { font-size: 15px; margin: 24px 0 8px; }
@@ -198,12 +198,12 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 /* Tela de boas-vindas (primeira abertura, antes de "Sua empresa") e barra de
  * progresso de 3 etapas (também no formulário "Sua empresa", com a 2ª etapa
  * preenchida). Identidade do Órbita: azul vivo #0B5ED7 nas etapas e nos
- * ícones, azul-marinho #0b1c52 no selo "CONTROLE DE PONTO". */
+ * ícones, azul vivo #0B5ED7 no selo "CONTROLE DE PONTO". */
 .steps { display: flex; gap: 8px; margin: 4px 0 20px; }
 .steps .step { flex: 1; height: 8px; border-radius: 999px; background: var(--surface-muted); }
 .steps .step.done { background: #0B5ED7; }
 .welcome { padding: 8px 16px 24px; }
-.welcome-eyebrow { display: flex; align-items: center; gap: 8px; color: #0b1c52; font-weight: 800; letter-spacing: .12em; font-size: 13px; margin: 4px 0 12px; }
+.welcome-eyebrow { display: flex; align-items: center; gap: 8px; color: #0B5ED7; font-weight: 800; letter-spacing: .12em; font-size: 13px; margin: 4px 0 12px; }
 .welcome-eyebrow svg { color: #0B5ED7; flex: none; }
 .welcome h2 { font-size: 30px; line-height: 1.15; margin: 0 0 12px; }
 .welcome > p { font-size: 15px; line-height: 1.5; margin: 0 0 20px; }
@@ -215,10 +215,17 @@ table.report th, table.report td { border-bottom: 1px solid var(--border); paddi
 .punchbtn.blue { background: #0B5ED7; color: #ffffff; }
 .punchbtn.blue:hover { background: #0a54c0; }
 .review { padding: 8px 16px 24px; }
-.review h2 { font-size: 30px; line-height: 1.15; margin: 0 0 12px; color: #0b1c52; }
+.review h2 { font-size: 30px; line-height: 1.15; margin: 0 0 12px; color: #0B5ED7; }
 .review > p { font-size: 15px; line-height: 1.5; margin: 0 0 20px; }
 .reviewcard { display: flex; gap: 14px; background: var(--surface); border: 1.5px solid #0B5ED7; border-radius: var(--radius); padding: 18px 16px; margin-bottom: 24px; }
-.reviewcheck { flex: none; width: 32px; height: 32px; border-radius: 50%; background: #0B5ED7; color: #ffffff; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
+/* Selo de confirmação (telas "Tudo certo?" e "Backup restaurado", 1.0.23):
+ * círculo verde com o ✔ branco centralizado. O seletor precisa ser
+ * ".reviewcard .reviewcheck": a regra ".reviewcard span" (mais abaixo)
+ * tem especificidade maior que ".reviewcheck" sozinho e roubava o
+ * display:flex e a cor branca — o desenho caía no canto superior
+ * esquerdo do círculo, em cinza, em vez de ficar centralizado. */
+.reviewcard .reviewcheck { flex: none; width: 32px; height: 32px; border-radius: 50%; background: var(--green); color: #ffffff; display: flex; align-items: center; justify-content: center; margin-top: 2px; }
+.reviewcard .reviewcheck svg { display: block; }
 .reviewcard b { display: block; font-size: 17px; margin-bottom: 4px; }
 .reviewcard span { display: block; font-size: 14px; line-height: 1.5; color: var(--dim); }
 .reviewbadge { color: #0B5ED7 !important; font-weight: 700; margin-top: 6px; }

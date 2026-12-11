@@ -14,7 +14,7 @@ import {
 import {
   addDays, calcDay, countsForBalance, dateKey, DEFAULT_SETTINGS, diffDays, dotColor,
   expectedMinutes, fmtHHMM, fmtLongDate, fmtMinutes, fmtShortDate, isBeforeCountStart, isFolga, MARK_LABEL,
-  nextPunchType, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, suggestions, toMinutes,
+  nextPunchType, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, toMinutes,
   uid, WEEKDAYS, WEEKDAYS_SHORT,
 } from './ponto'
 import type { DayMark, MarkKind, Punch, PunchType, Scale, Settings } from './ponto'
@@ -617,7 +617,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.22'
+const APP_VERSION = '1.0.23'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -638,7 +638,7 @@ function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onB
         <button className="btn block" onClick={onOpenPrivacy}>
           Política de privacidade<small>Como o Órbita trata os seus dados, conforme a LGPD</small>
         </button>
-        <p className="center muted">Desenvolvido por<br /><b style={{ color: '#0b1c52' }}>Ageu Betameshy</b></p>
+        <p className="center muted">Desenvolvido por<br /><b style={{ color: '#0B5ED7' }}>Ageu Betameshy</b></p>
       </div>
     </div>
   )
@@ -709,7 +709,7 @@ function PoliticaPrivacidade({ onBack }: { onBack: () => void }) {
 // Tela de boas-vindas — só na primeira abertura (sem empresa configurada),
 // antes do formulário "Sua empresa". Mesma estrutura da tela de abertura do
 // Controle de Ponto (barra de 3 etapas, título, texto e 3 cartões), mas com
-// a identidade do Órbita (azul #0B5ED7, azul-marinho #0b1c52, tile da marca).
+// a identidade do Órbita (azul #0B5ED7 em tudo, tile da marca).
 // "Começar configuração" vai para "Sua empresa" com a 2ª etapa preenchida;
 // editar a empresa em Ajustes abre o formulário direto, sem esta tela.
 // ---------------------------------------------------------------------------
@@ -1495,10 +1495,6 @@ function HojeScreen({
   if (!calc.complete && dayPunches.length > 0) subParts.push('período em andamento')
   if (mark) subParts.push(`dia marcado como ${MARK_LABEL[mark.kind]}`)
 
-  const orderedSuggestions = suggestions(settings)
-    .filter((sug) => !dayPunches.some((p) => p.type === sug.type))
-    .sort((a, b) => (a.type === nextType ? -1 : 0) - (b.type === nextType ? -1 : 0))
-
   const moveDay = (delta: number) => setViewedKey(dateKey(addDays(viewed, delta)))
 
   return (
@@ -1509,7 +1505,7 @@ function HojeScreen({
         <button className="iconbtn" aria-label="Próximo dia" onClick={() => moveDay(1)}>›</button>
       </div>
       <div className="card center">
-        <div className="small" style={{ letterSpacing: '.1em', color: '#0b1c52', fontWeight: 700 }}>AGORA</div>
+        <div className="small" style={{ letterSpacing: '.1em', color: '#0B5ED7', fontWeight: 700 }}>AGORA</div>
         <div className="clock">{pad(now.getHours())}:{pad(now.getMinutes())}:{pad(now.getSeconds())}</div>
         {/* O botão amarelo só aparece no dia de hoje: ele registra a hora
             atual. Em outros dias, o registro é manual, pelo botão "+". */}
@@ -1531,15 +1527,6 @@ function HojeScreen({
         <div className="tile"><div className="label">Horas extras</div><div className="value">{fmtMinutes(calc.overtime)}</div></div>
       </div>
       <p className="center muted">{subParts.join(' · ')}</p>
-
-      <p className="sectionlabel">Sugestões</p>
-      <div className="chips">
-        {orderedSuggestions.map((sug) => (
-          <button key={sug.type} className="chip faded" onClick={() => onOpenForm({ type: sug.type, date: viewedKey })}>
-            {PUNCH_LABEL[sug.type]} · {sug.time}
-          </button>
-        ))}
-      </div>
 
       <h3 style={{ margin: '8px 16px' }}>Batidas do dia</h3>
 
@@ -2082,8 +2069,12 @@ function AjustesScreen({
               <p className="muted">{cloudEmail ? `Conectado como ${cloudEmail}.` : lastDriveEmail ? `Última conta: ${lastDriveEmail} — toque em Conectar para continuar.` : 'Nenhuma conta conectada.'}</p>
               {cloudReconnecting && <p className="muted">Reconectando à conta Google…</p>}
               {cloudLastBackup && <p className="muted">Último backup na nuvem: {fmtCloudDate(cloudLastBackup)}</p>}
-              <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? <><span className="spinner small inline" />Salvando…</> : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
-              <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? <><span className="spinner small inline" />Restaurando…</> : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
+              {cloudEmail && (
+                <>
+                  <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? <><span className="spinner small inline" />Salvando…</> : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
+                  <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? <><span className="spinner small inline" />Restaurando…</> : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
+                </>
+              )}
               {cloudEmail ? (
                 <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? <><span className="spinner small inline" />Desconectando…</> : 'Desconectar'}</button>
               ) : (
