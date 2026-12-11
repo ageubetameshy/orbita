@@ -5,7 +5,7 @@ export class OrbitaGoogleAuthWeb implements OrbitaGoogleAuthPlugin {
     throw new Error('O login com Google só funciona no aplicativo instalado no celular.');
   }
 
-  async getAccessToken(): Promise<{ accessToken: string }> {
+  async getAccessToken(): Promise<{ email: string; accessToken: string }> {
     throw new Error('O login com Google só funciona no aplicativo instalado no celular.');
   }
 
