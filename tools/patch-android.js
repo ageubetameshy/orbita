@@ -63,9 +63,9 @@ if (!src.includes('signingConfigs {')) {
 
 // 3. Versão do app (a mesma da keystore fixa, para atualizar por cima do 1.0.17).
 // Regex (não valor fixo): se o android/ for gerado do zero vem 1 / "1.0"; se
-// for um android/ reaproveitado de versão anterior, também sobe para 21 / 1.0.21.
-src = src.replace(/versionCode \d+/, 'versionCode 21');
-src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.21"');
+// for um android/ reaproveitado de versão anterior, também sobe para 22 / 1.0.22.
+src = src.replace(/versionCode \d+/, 'versionCode 22');
+src = src.replace(/versionName "[^"]*"/, 'versionName "1.0.22"');
 
 // 4. Usar a signingConfig release no buildType release.
 if (!src.includes('signingConfig signingConfigs.release')) {
@@ -80,7 +80,7 @@ if (!src.includes('signingConfig signingConfigs.release')) {
 }
 
 writeFileSync(FILE, src);
-console.log('patch-android: android/app/build.gradle atualizado (versionCode 21, versionName 1.0.21, signingConfigs release).');
+console.log('patch-android: android/app/build.gradle atualizado (versionCode 22, versionName 1.0.22, signingConfigs release).');
 
 // 5. Desligar o backup automático do Android no AndroidManifest.
 // O manifest gerado pelo Capacitor vem com android:allowBackup="true": ao
@@ -100,4 +100,32 @@ if (manifest.includes('android:allowBackup="true"')) {
   throw new Error('patch-android: não achei android:allowBackup em ' + MANIFEST);
 } else {
   console.log('patch-android: AndroidManifest já estava com allowBackup=false.');
+}
+
+// 6. Permissão de localização (1.0.22): o botão "Obter localização" usa o
+// plugin @capacitor/geolocation, mas o AndroidManifest do plugin vem vazio
+// (sem ACCESS_FINE_LOCATION/ACCESS_COARSE_LOCATION) — sem essas permissões
+// no manifest do app, o Android nega a leitura e o botão não faz nada.
+// Idempotente: só insere a permissão que ainda não existir.
+let manifestLoc = readFileSync(MANIFEST, 'utf8');
+const appTag = manifestLoc.match(/\n(\s*)<application/);
+if (!appTag) {
+  throw new Error('patch-android: não achei <application> em ' + MANIFEST);
+}
+const indent = appTag[1];
+let locChanged = false;
+for (const perm of ['android.permission.ACCESS_FINE_LOCATION', 'android.permission.ACCESS_COARSE_LOCATION']) {
+  if (!manifestLoc.includes(perm)) {
+    manifestLoc = manifestLoc.replace(
+      `\n${indent}<application`,
+      `\n${indent}<uses-permission android:name="${perm}" />\n${indent}<application`,
+    );
+    locChanged = true;
+  }
+}
+if (locChanged) {
+  writeFileSync(MANIFEST, manifestLoc);
+  console.log('patch-android: permissões de localização adicionadas ao AndroidManifest.');
+} else {
+  console.log('patch-android: permissões de localização já estavam no AndroidManifest.');
 }
