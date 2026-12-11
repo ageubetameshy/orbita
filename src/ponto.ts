@@ -11,10 +11,16 @@
 // - Folga automática da escala não conta como falta nem entra no saldo.
 // - 1.0.30 (A0): dia em andamento tem trabalhado PROVISÓRIO e saldo,
 //   hora extra e descartado zerados até a saída ser batida.
-// - 1.0.30 (A1): na 12x36, workdayMinutes é a carga LÍQUIDA (11:00) e
-//   workdaySpanMinutes é o período (12:00); o trabalhado líquido é
-//   comparado com a líquida. Intervalo não batido não é descontado
-//   nem presumido — só gera o aviso missingBreak.
+// - 1.0.31: intervalo NÃO batido desconta AUTOMATICAMENTE a duração
+//   configurada (breakMinutes) — o padrão é presumir o intervalo tirado,
+//   sem perguntar todo dia. Só o dia marcado "Trabalhei direto sem
+//   intervalo" não desconta nada: aí o período suprimido vira a rubrica
+//   separada "Indenização de intervalo (art. 71, § 4º)" (+50% em dinheiro,
+//   fora do banco — o app não calcula valor em R$). Intervalo parcial
+//   batido: desconta só o que foi batido e indeniza só o que faltou
+//   (tolerância de 5 min no total suprimido, Tema 14 TST). A extra/banco
+//   nunca conta o minuto suprimido duas vezes: com marcação, ela só conta
+//   o que passar da carga líquida + intervalo.
 
 export type PunchType = 'entrada' | 'intervalo' | 'volta' | 'saida'
 export type Scale = 'manual' | '5x2' | '6x1' | '12x36'
@@ -327,6 +333,15 @@ export function isBeforeCountStart(key: string, s: Settings): boolean {
 
 export type DayStatus = 'ok' | 'invalido' | 'pendente' | 'abonado' | 'antes-inicio' | 'debito'
 
+/** Como o intervalo do dia foi tratado (1.0.31):
+ * - 'taken': batida(s) de intervalo registrada(s);
+ * - 'worked-direct': dia marcado "Trabalhei direto sem intervalo";
+ * - 'auto-deducted': sem batida e sem marcação — a duração configurada
+ *   foi descontada automaticamente, como se o intervalo tivesse sido tirado;
+ * - 'none': nenhum intervalo devido no dia (folga curta, sem batidas,
+ *   falta/abonado, antes da contagem). */
+export type BreakStatus = 'taken' | 'worked-direct' | 'auto-deducted' | 'none'
+
 export interface DayCalc {
   worked: number
   expected: number
@@ -344,9 +359,24 @@ export interface DayCalc {
    * a hora extra e o descartado valem 0 até a saída ser batida. */
   provisional: boolean
   /** true quando é dia de trabalho com intervalo previsto e nenhuma
-   * batida de intervalo foi registrada (1.0.30, A1/Fase 7 pendente):
-   * o intervalo NÃO é descontado nem presumido — o dia só é avisado. */
+   * batida de intervalo foi registrada (1.0.30, mantido na 1.0.31): o
+   * intervalo foi descontado automaticamente (ver breakStatus) — o dia
+   * só é avisado. Falso quando o dia foi marcado "Trabalhei direto". */
   missingBreak: boolean
+  /** Como o intervalo foi tratado no dia (1.0.31). */
+  breakStatus: BreakStatus
+  /** Minutos de intervalo efetivamente batidos (pares intervalo→volta). */
+  breakTakenMinutes: number
+  /** Minutos de intervalo suprimidos (devido − batido) quando há
+   * marcação "Trabalhei direto" ou intervalo parcial batido; 0 quando
+   * o desconto foi automático (o intervalo é presumido tirado). */
+  breakSuppressedMinutes: number
+  /** Indenização de intervalo (art. 71, § 4º) em minutos: o suprimido,
+   * quando passa de 5 min (Tema 14 TST). É rubrica separada, +50% em
+   * dinheiro, fora do banco e das horas extras — nunca soma a balance
+   * nem a overtime. 0 em dia incompleto, inválido, marcado ou antes
+   * da contagem. */
+  indemnityMinutes: number
 }
 
 /**
@@ -411,8 +441,10 @@ export function minOvertimeOf(s: Settings): { enabled: boolean; minutes: number 
  * `nextDayPunches` (C1): batidas do dia seguinte que fecham um período
  * aberto neste dia — entram na linha do tempo com +24h.
  * `minOvertime` (1.0.27): limite mínimo de hora extra por dia.
+ * `directBreak` (1.0.31): o dia foi marcado "Trabalhei direto sem
+ * intervalo" — não se desconta nada e o suprimido vira indenização.
  */
-export function calcDay(punches: Punch[], expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, nextDayPunches?: Punch[], minOvertime?: { enabled: boolean; minutes: number }, breakMinutes = 0): DayCalc {
+export function calcDay(punches: Punch[], expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, nextDayPunches?: Punch[], minOvertime?: { enabled: boolean; minutes: number }, breakMinutes = 0, directBreak = false): DayCalc {
   if (beforeCount) {
     // Dia antes do início da contagem (igual à plataforma): carga 0, saldo 0,
     // fora dos totais. As batidas antigas continuam listadas e o trabalhado
@@ -425,16 +457,16 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
       if (p.type === 'entrada' || p.type === 'volta') open = t
       else if (open !== null) { worked += Math.max(0, t - open); open = null }
     }
-    return { worked, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', invalidSequence: false, complete: true, provisional: false, missingBreak: false }
+    return { worked, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', invalidSequence: false, complete: true, provisional: false, missingBreak: false, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0, indemnityMinutes: 0 }
   }
   // Falta marcada: as batidas do dia são desconsideradas (igual à
   // plataforma) — o dia debita a carga inteira. O aviso ao marcar um dia
   // com batidas (M2) evita que isso aconteça por engano.
   if (mark && mark.kind === 'falta') {
-    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', invalidSequence: false, complete: true, provisional: false, missingBreak: false }
+    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', invalidSequence: false, complete: true, provisional: false, missingBreak: false, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0, indemnityMinutes: 0 }
   }
   if (mark && mark.kind !== 'falta') {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', invalidSequence: false, complete: true, provisional: false, missingBreak: false }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', invalidSequence: false, complete: true, provisional: false, missingBreak: false, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0, indemnityMinutes: 0 }
   }
   const sorted = [...punches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
   // Plantão que passa da meia-noite (C1): as batidas do dia seguinte que
@@ -483,16 +515,66 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
   // regra do dia contado (countedDay) passa a valer aqui também, para
   // Hoje, calendário e relatório não divergirem no mesmo dia.
   const provisional = !complete && open !== null && asOfMinutes != null && asOfMinutes > open
-  // 1.0.30 (A1): intervalo previsto mas não batido — só um aviso. O
-  // intervalo não é descontado (não foi registrado) nem presumido
-  // como trabalhado: o trabalhado é o período bruto das batidas.
+  // 1.0.31 — intervalo não tirado (CLT art. 71, § 4º; versão simples).
+  // due: o intervalo devido no dia — a duração configurada quando o dia
+  // tem carga esperada; em folga trabalhada, só quando o turno passa de
+  // 6h (art. 71, § 1º: até 6h o intervalo é de 15 min ou inexiste, e o
+  // app não presume 1h num turno curto). Sem batidas, due é 0.
+  // taken: minutos de intervalo efetivamente batidos (pares intervalo→
+  // volta completos; intervalo aberto sem volta não conta — a duração é
+  // desconhecida). intervalPunched: houve batida de intervalo, mesmo sem
+  // volta (ex.: dia em andamento no intervalo, ou sequência inválida).
+  const span = timeline.length > 0 ? timeline[timeline.length - 1].t - timeline[0].t : 0
+  const due = sorted.length === 0 ? 0 : expected > 0 ? breakMinutes : span > 360 ? breakMinutes : 0
+  let taken = 0
+  let intervalPunched = false
+  let breakOpen: number | null = null
+  for (const { type, t } of timeline) {
+    if (type === 'intervalo') {
+      intervalPunched = true
+      if (breakOpen === null) breakOpen = t
+    } else if (type === 'volta') {
+      if (breakOpen !== null) { taken += Math.max(0, t - breakOpen); breakOpen = null }
+    } else if (type === 'saida') {
+      breakOpen = null // intervalo sem volta: duração desconhecida
+    }
+  }
+  const direct = directBreak === true
+  // suppressed: o que faltou do intervalo devido. Só existe quando o dia
+  // foi marcado "Trabalhei direto" (due − batido) ou quando o intervalo
+  // batido foi parcial (taken > 0 e < due). Sem batida e sem marcação o
+  // desconto é automático — presume-se o intervalo tirado e nada é
+  // suprimido. Dia incompleto: 0 (nada é devido até fechar).
+  const suppressed = !complete ? 0
+    : direct ? Math.max(0, due - taken)
+    : taken > 0 && taken < due ? due - taken : 0
+  const breakStatus: BreakStatus = due <= 0 ? 'none'
+    : direct ? 'worked-direct'
+    : intervalPunched ? 'taken'
+    : 'auto-deducted'
+  // Desconto automático (só no dia completo): sem batida de intervalo e
+  // sem marcação, o trabalhado perde a duração configurada — como se o
+  // intervalo tivesse sido tirado. Com batida, o pareamento já excluiu o
+  // que foi batido; com marcação, não se desconta nada. Dia incompleto:
+  // o trabalhado provisório continua bruto (regra 1.0.30, A0).
+  if (complete && !direct && !intervalPunched && due > 0) {
+    worked = Math.max(0, worked - due)
+  }
+  // 1.0.31: intervalo previsto mas não batido — o aviso continua, agora
+  // informando que o intervalo foi descontado automaticamente. Com a
+  // marcação "Trabalhei direto" não há aviso: a ausência é explicada.
   const missingBreak = breakMinutes > 0 && expected > 0 && sorted.length > 0
-    && !timeline.some(({ type }) => type === 'intervalo')
+    && !intervalPunched && !direct
+  // Saldo: o suprimido NÃO entra no banco nem na extra — quando o saldo
+  // bruto é positivo, ele é abatido antes da tolerância e do limite
+  // mínimo (nunca contar o mesmo minuto duas vezes). Com marcação, a
+  // extra só nasce do que passar da carga líquida + intervalo.
+  const rawBalance = worked - expected
+  let balance = rawBalance > 0 ? rawBalance - suppressed : rawBalance
   // Tolerância (M4): saldo do dia com |saldo| <= tolerância conta como
   // zero — é o que o formulário sempre prometeu ("Saldos dentro da
   // tolerância contam como zero"). Vale para saldo, banco e extras.
-  const rawBalance = worked - expected
-  let balance = Math.abs(rawBalance) <= tolerance ? 0 : rawBalance
+  balance = Math.abs(balance) <= tolerance ? 0 : balance
   let overtime = balance > 0 ? balance : 0
   // Limite mínimo de hora extra por dia (1.0.27): depois da tolerância,
   // o extra positivo do dia abaixo do limite vira zero. Vale para o
@@ -512,6 +594,11 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
     overtime = 0
     discardedOvertime = 0
   }
+  // Indenização de intervalo (1.0.31): só o suprimido acima de 5 min
+  // (Tema 14 TST — até 5 min no total, nada devido). Não passa pela
+  // tolerância de 10 min nem pelo limite mínimo de hora extra, e nunca
+  // soma ao saldo, ao banco ou às extras.
+  const indemnityMinutes = suppressed > 5 ? suppressed : 0
   let status: DayStatus
   if (invalid) status = 'invalido'
   else if (!complete) status = 'pendente' // sem batida ou período em andamento
@@ -521,18 +608,18 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
   // seguidas, saída antes da entrada etc.).
   else if (balance < 0) status = 'debito'
   else status = 'ok'
-  return { worked, expected, balance, overtime, discardedOvertime, status, invalidSequence: invalid, complete, provisional, missingBreak }
+  return { worked, expected, balance, overtime, discardedOvertime, status, invalidSequence: invalid, complete, provisional, missingBreak, breakStatus, breakTakenMinutes: taken, breakSuppressedMinutes: suppressed, indemnityMinutes }
 }
 
 /** Cálculo do dia com o pareamento da meia-noite (C1): recebe TODAS as
  * batidas e a data do dia; exclui as batidas que o dia anterior consumiu
  * (a saída da madrugada) e emparelha a saída do dia seguinte que fecha
  * o período aberto neste dia. */
-export function calcDayForDate(allPunches: Punch[], key: string, expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, minOvertime?: { enabled: boolean; minutes: number }, breakMinutes = 0): DayCalc {
+export function calcDayForDate(allPunches: Punch[], key: string, expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, minOvertime?: { enabled: boolean; minutes: number }, breakMinutes = 0, directBreak = false): DayCalc {
   const remaining = remainingDayPunches(allPunches, key)
   const nextKey = dateKey(addDays(parseDateKey(key), 1))
   const nextP = allPunches.filter((p) => p.date === nextKey)
-  return calcDay(remaining, expected, tolerance, mark, asOfMinutes, beforeCount, nextP, minOvertime, breakMinutes)
+  return calcDay(remaining, expected, tolerance, mark, asOfMinutes, beforeCount, nextP, minOvertime, breakMinutes, directBreak)
 }
 
 export interface CountedDay {
@@ -551,6 +638,15 @@ export interface CountedDay {
   provisional: boolean
   /** true quando o intervalo previsto não foi batido (1.0.30). */
   missingBreak: boolean
+  /** Indenização de intervalo do dia (art. 71, § 4º), em minutos — rubrica
+   * separada, nunca somada a balance/overtime (1.0.31). */
+  indemnityMinutes: number
+  /** Como o intervalo foi tratado no dia (1.0.31). */
+  breakStatus: BreakStatus
+  /** Minutos de intervalo efetivamente batidos. */
+  breakTakenMinutes: number
+  /** Minutos de intervalo suprimidos. */
+  breakSuppressedMinutes: number
 }
 
 /**
@@ -564,56 +660,61 @@ export interface CountedDay {
  * O dia de hoje nunca debita por falta implícita: enquanto o dia não
  * acabou, sem batida o saldo contado é 0.
  */
-export function countedDay(allPunches: Punch[], key: string, s: Settings, today: Date, mark?: DayMark): CountedDay {
+export function countedDay(allPunches: Punch[], key: string, s: Settings, today: Date, mark?: DayMark, directBreakDays: string[] = []): CountedDay {
   const date = parseDateKey(key)
   if (isBeforeCountStart(key, s)) {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', complete: true, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'antes-inicio', complete: true, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false, indemnityMinutes: 0, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0 }
   }
   const expected = expectedMinutes(date, s)
   const isFuture = diffDays(date, today) > 0
   const isToday = dateKey(date) === dateKey(today)
   if (isFuture) {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false, indemnityMinutes: 0, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0 }
   }
   if (mark && mark.kind !== 'falta') {
-    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', complete: true, invalidSequence: false, noRecord: false, provisional: false, missingBreak: false }
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, discardedOvertime: 0, status: 'abonado', complete: true, invalidSequence: false, noRecord: false, provisional: false, missingBreak: false, indemnityMinutes: 0, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0 }
   }
   if (mark && mark.kind === 'falta') {
-    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', complete: true, invalidSequence: false, noRecord: false, provisional: false, missingBreak: false }
+    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'invalido', complete: true, invalidSequence: false, noRecord: false, provisional: false, missingBreak: false, indemnityMinutes: 0, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0 }
   }
   const remaining = remainingDayPunches(allPunches, key)
   if (remaining.length === 0) {
     // Sem registro próprio no dia.
     if (isToday || expected === 0) {
-      return { worked: 0, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
+      return { worked: 0, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false, indemnityMinutes: 0, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0 }
     }
     // Dia de trabalho passado sem batida: falta implícita, debita a carga.
-    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false }
+    return { worked: 0, expected, balance: -expected, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true, provisional: false, missingBreak: false, indemnityMinutes: 0, breakStatus: 'none', breakTakenMinutes: 0, breakSuppressedMinutes: 0 }
   }
-  const calc = calcDayForDate(allPunches, key, expected, s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s), s.breakMinutes)
+  const direct = directBreakDays.includes(key)
+  const calc = calcDayForDate(allPunches, key, expected, s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s), s.breakMinutes, direct)
   if (!calc.complete) {
     // Período aberto: fora do saldo até fechar (C3).
-    return { worked: calc.worked, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: calc.invalidSequence, noRecord: false, provisional: calc.provisional, missingBreak: calc.missingBreak }
+    return { worked: calc.worked, expected, balance: 0, overtime: 0, discardedOvertime: 0, status: 'pendente', complete: false, invalidSequence: calc.invalidSequence, noRecord: false, provisional: calc.provisional, missingBreak: calc.missingBreak, indemnityMinutes: 0, breakStatus: calc.breakStatus, breakTakenMinutes: calc.breakTakenMinutes, breakSuppressedMinutes: 0 }
   }
-  return { worked: calc.worked, expected, balance: calc.balance, overtime: calc.overtime, discardedOvertime: calc.discardedOvertime, status: calc.status, complete: true, invalidSequence: calc.invalidSequence, noRecord: false, provisional: false, missingBreak: calc.missingBreak }
+  return { worked: calc.worked, expected, balance: calc.balance, overtime: calc.overtime, discardedOvertime: calc.discardedOvertime, status: calc.status, complete: true, invalidSequence: calc.invalidSequence, noRecord: false, provisional: false, missingBreak: calc.missingBreak, indemnityMinutes: calc.indemnityMinutes, breakStatus: calc.breakStatus, breakTakenMinutes: calc.breakTakenMinutes, breakSuppressedMinutes: calc.breakSuppressedMinutes }
 }
 
 /** Soma trabalhado/saldo/extras num intervalo de datas (M5/M7): a mesma
  * função alimenta o banco de horas (Hoje), os totais do mês (Calendário)
- * e os totais do relatório — um só "saldo total", sem divergência. */
-export function sumRange(punches: Punch[], marks: DayMark[], s: Settings, from: Date, to: Date, today: Date): { worked: number; balance: number; overtime: number } {
+ * e os totais do relatório — um só "saldo total", sem divergência.
+ * `indemnity` é o total da indenização de intervalo (art. 71, § 4º) no
+ * período — rubrica separada, nunca somada a balance/overtime (1.0.31). */
+export function sumRange(punches: Punch[], marks: DayMark[], s: Settings, from: Date, to: Date, today: Date, directBreakDays: string[] = []): { worked: number; balance: number; overtime: number; indemnity: number } {
   let worked = 0
   let balance = 0
   let overtime = 0
+  let indemnity = 0
   for (let d = new Date(from); diffDays(d, to) <= 0; d = addDays(d, 1)) {
     const key = dateKey(d)
     const mark = marks.find((m) => m.date === key)
-    const c = countedDay(punches, key, s, today, mark)
+    const c = countedDay(punches, key, s, today, mark, directBreakDays)
     worked += c.worked
     balance += c.balance
     overtime += c.overtime
+    indemnity += c.indemnityMinutes
   }
-  return { worked, balance, overtime }
+  return { worked, balance, overtime, indemnity }
 }
 
 /** Primeira data que entra no banco de horas: a "Contagem começa em",
@@ -662,6 +763,7 @@ export function dotColor(
   s: Settings,
   allPunches: Punch[],
   mark?: DayMark,
+  directBreakDays: string[] = [],
 ): 'verde' | 'vermelha' | 'preta' | 'roxa' | 'nenhuma' {
   // Dia antes do início da contagem: apagado, sem bolinha de nenhuma cor.
   if (!countsForBalance(date, s)) return 'nenhuma'
@@ -679,7 +781,7 @@ export function dotColor(
     if (isFuture || isToday) return 'preta' // ainda sem batida
     return 'vermelha' // dia de trabalho passado sem registro
   }
-  const calc = calcDayForDate(allPunches, key, expectedMinutes(date, s), s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s), s.breakMinutes)
+  const calc = calcDayForDate(allPunches, key, expectedMinutes(date, s), s.toleranceMinutes, mark, undefined, false, minOvertimeOf(s), s.breakMinutes, directBreakDays.includes(dateKey(date)))
   if (calc.invalidSequence) return 'vermelha'
   if (!calc.complete) {
     // Período em andamento: verde se é hoje/futuro, vermelho se ficou aberto num dia passado.
@@ -791,8 +893,11 @@ export function validateSettings(s: unknown): Settings | null {
 /** Valida um backup JSON inteiro (C2): cada batida, cada marcação e as
  * configurações. Devolve os dados normalizados ou null quando inválido —
  * nada é aplicado nesse caso. Aceita v1 (campos ausentes valem os padrões)
- * e v3 (campos app/version ignorados). */
-export function validateBackupData(data: unknown): { settings: Settings; punches: Punch[]; marks: DayMark[] } | null {
+ * e v3 (campos app/version ignorados).
+ * 1.0.31: valida também `directBreakDays` (dias marcados "Trabalhei
+ * direto sem intervalo"): ausente em backup antigo vale lista vazia;
+ * presente, tem de ser um array de datas válidas. */
+export function validateBackupData(data: unknown): { settings: Settings; punches: Punch[]; marks: DayMark[]; directBreakDays: string[] } | null {
   if (!data || typeof data !== 'object') return null
   const d = data as Record<string, unknown>
   if (!Array.isArray(d.punches)) return null
@@ -817,9 +922,17 @@ export function validateBackupData(data: unknown): { settings: Settings; punches
       marks.push({ date: m.date, kind: m.kind, ...(typeof m.note === 'string' ? { note: m.note } : {}) })
     }
   }
+  const directBreakDays: string[] = []
+  if (d.directBreakDays !== undefined) {
+    if (!Array.isArray(d.directBreakDays)) return null
+    for (const k of d.directBreakDays as unknown[]) {
+      if (!isValidDateKey(k)) return null
+      directBreakDays.push(k)
+    }
+  }
   const settings = d.settings == null ? { ...DEFAULT_SETTINGS } : validateSettings(d.settings)
   if (!settings) return null
-  return { settings, punches, marks }
+  return { settings, punches, marks, directBreakDays }
 }
 
 /** Recupera as configurações de um store guardado: aproveita os campos
@@ -862,12 +975,14 @@ function sanitizeSettings(s: unknown): Settings {
 
 /** Recupera um store guardado (C2): aproveita as batidas e marcações
  * válidas e as configurações válidas; o inválido é descartado em vez de
- * travar a abertura do app. */
-export function sanitizeStore(data: unknown): { settings: Settings; punches: Punch[]; marks: DayMark[] } {
+ * travar a abertura do app. 1.0.31: aproveita também os dias marcados
+ * "Trabalhei direto" válidos; os inválidos são descartados. */
+export function sanitizeStore(data: unknown): { settings: Settings; punches: Punch[]; marks: DayMark[]; directBreakDays: string[] } {
   const valid = validateBackupData(data)
   if (valid) return valid
   const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
   const punches = (Array.isArray(d.punches) ? d.punches : []).filter(isValidPunch)
   const marks = (Array.isArray(d.marks) ? d.marks : []).filter(isValidMark)
-  return { settings: sanitizeSettings(d.settings), punches, marks }
+  const directBreakDays = (Array.isArray(d.directBreakDays) ? d.directBreakDays : []).filter(isValidDateKey)
+  return { settings: sanitizeSettings(d.settings), punches, marks, directBreakDays }
 }

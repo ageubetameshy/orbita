@@ -46,6 +46,10 @@ interface Store {
   settings: Settings
   punches: Punch[]
   marks: DayMark[]
+  /** Dias marcados "Trabalhei direto sem intervalo" (1.0.31): datas
+   * AAAA-MM-DD. Vai para o backup JSON; backup antigo sem o campo vale
+   * lista vazia (validateBackupData/sanitizeStore). */
+  directBreakDays: string[]
 }
 
 function loadStore(): Store {
@@ -55,7 +59,7 @@ function loadStore(): Store {
     // registro corrompido nunca mais trava a abertura do app.
     if (raw) return sanitizeStore(JSON.parse(raw))
   } catch { /* ignora backup corrompido e começa zerado */ }
-  return { settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] }
+  return { settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [], directBreakDays: [] }
 }
 
 function saveStore(s: Store) {
@@ -695,7 +699,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.30'
+const APP_VERSION = '1.0.31'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -1793,7 +1797,7 @@ function MarkForm({ kind, date, onCancel, onSave, findMarkOnDate, onRemoveMark, 
 // Tela Hoje
 // ---------------------------------------------------------------------------
 function HojeScreen({
-  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onEditPunch, onRemovePhoto, onAttachPhoto, onSaveSettings, onRemoveMark,
+  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onEditPunch, onRemovePhoto, onAttachPhoto, onSaveSettings, onRemoveMark, onToggleDirectBreak,
 }: {
   store: Store
   /** Dia que a tela Hoje está mostrando — controlado pelo App, não pela tela:
@@ -1809,8 +1813,10 @@ function HojeScreen({
   onSaveSettings: (s: Settings) => void
   /** Remove a marcação do dia exibido (C4). */
   onRemoveMark: (date: string) => void
+  /** Marca/desmarca o dia como "Trabalhei direto sem intervalo" (1.0.31). */
+  onToggleDirectBreak: (date: string) => void
 }) {
-  const { settings, punches, marks } = store
+  const { settings, punches, marks, directBreakDays } = store
   const [now, setNow] = useState(new Date())
   useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000)
@@ -1828,13 +1834,16 @@ function HojeScreen({
   // 07:57 = 2:33 trabalhados). Em outros dias, o período aberto soma 0.
   // Dia antes do início da contagem: sem contagem ao vivo, carga 0 e saldo 0.
   // O cálculo considera o pareamento da meia-noite (C1).
-  const calc = calcDayForDate(punches, viewedKey, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount, minOvertimeOf(settings), settings.breakMinutes)
+  const calc = calcDayForDate(punches, viewedKey, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount, minOvertimeOf(settings), settings.breakMinutes, directBreakDays.includes(viewedKey))
   // Dias passados mostram o saldo CONTADO (M5/M7): período aberto vale 0
   // até fechar (C3) e dia sem batida debita a carga (falta implícita).
   // O dia de hoje mostra o saldo ao vivo.
-  const counted = !isToday && !beforeCount ? countedDay(punches, viewedKey, settings, now, mark) : null
+  const counted = !isToday && !beforeCount ? countedDay(punches, viewedKey, settings, now, mark, directBreakDays) : null
   const dayBalance = counted ? counted.balance : calc.balance
   const dayOvertime = counted ? counted.overtime : calc.overtime
+  // Indenização de intervalo do dia (1.0.31, art. 71, § 4º): rubrica
+  // separada, +50% em dinheiro, fora do saldo, do banco e das extras.
+  const dayIndemnity = counted ? counted.indemnityMinutes : calc.indemnityMinutes
   // Limite mínimo de hora extra (1.0.27): extra descartado pelo limite,
   // para a notinha abaixo dos cartões do dia.
   const dayDiscarded = counted ? counted.discardedOvertime : calc.discardedOvertime
@@ -1879,13 +1888,15 @@ function HojeScreen({
   // Banco de horas (M5/M7): saldo inicial + soma dos saldos contados de
   // "Contagem começa em" (ou do registro mais antigo) até hoje — a mesma
   // regra do mês e do relatório: dia sem batida debita a carga, trabalho
-  // em folga soma como extra, período aberto vale 0 até fechar.
+  // em folga soma como extra, período aberto vale 0 até fechar. A
+  // indenização de intervalo (1.0.31) NÃO entra no banco: é paga em
+  // dinheiro, à parte.
   const bank = useMemo(() => {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
     const from = bankStartDate(punches, marks, settings)
-    return settings.initialBalanceMinutes + sumRange(punches, marks, settings, from, today, today).balance
+    return settings.initialBalanceMinutes + sumRange(punches, marks, settings, from, today, today, directBreakDays).balance
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [punches, marks, settings, dateKey(now)])
+  }, [punches, marks, settings, directBreakDays, dateKey(now)])
 
   const subParts = [`Carga esperada hoje: ${fmtMinutes(expected)}`]
   if (beforeCount && settings.countFrom) {
@@ -1895,6 +1906,7 @@ function HojeScreen({
   if (folga && !mark && !beforeCount) subParts.push('folga automática da escala')
   if (!calc.complete && dayPunches.length > 0) subParts.push('período em andamento')
   if (mark) subParts.push(`dia marcado como ${MARK_LABEL[mark.kind]}`)
+  if (directBreakDays.includes(viewedKey)) subParts.push('trabalhou direto sem intervalo')
 
   const moveDay = (delta: number) => setViewedKey(dateKey(addDays(viewed, delta)))
 
@@ -1946,15 +1958,24 @@ function HojeScreen({
         <div className="tile"><div className="label">Saldo do dia</div><div className={`value${dayBalance < 0 ? ' red' : dayBalance > 0 ? ' green' : ''}`}>{dayBalance > 0 ? `+${fmtMinutes(dayBalance)}` : fmtMinutes(dayBalance)}</div></div>
         <div className="tile"><div className="label">Saldo total</div><div className={`value${bank < 0 ? ' red' : bank > 0 ? ' green' : ''}`}>{fmtMinutes(bank)}</div></div>
         <div className="tile"><div className="label">Horas extras</div><div className="value">{fmtMinutes(dayOvertime)}</div></div>
+        {dayIndemnity > 0 && (
+          <div className="tile"><div className="label">Indenização de intervalo (art. 71, § 4º)</div><div className="value">{fmtMinutes(dayIndemnity)}</div><div className="muted small">+50% em dinheiro, fora do banco</div></div>
+        )}
       </div>
       {calc.provisional && (
         <p className="center muted">Trabalhado provisório — saldo do dia e hora extra só valem após a saída.</p>
       )}
       {calc.missingBreak && calc.complete && (
-        <p className="center muted">Intervalo não batido — confira se tirou o intervalo antes de fechar o dia.</p>
+        <p className="center muted">Intervalo não batido — os {settings.breakMinutes} min foram descontados automaticamente do trabalhado, como se o intervalo tivesse sido tirado.</p>
       )}
       {calc.missingBreak && !calc.complete && dayPunches.length > 0 && (
-        <p className="center muted">Intervalo ainda não batido.</p>
+        <p className="center muted">Intervalo ainda não batido — será descontado automaticamente ao fechar o dia.</p>
+      )}
+      {calc.breakStatus === 'worked-direct' && calc.complete && (
+        <p className="center muted">Trabalhou direto sem intervalo — {fmtMinutes(calc.breakSuppressedMinutes)} suprimidos viram indenização (+50% em dinheiro), fora do banco e das horas extras.</p>
+      )}
+      {!mark && dayPunches.length > 0 && calc.breakStatus !== 'none' && (
+        <p className="center"><button className="linkbtn" type="button" onClick={() => onToggleDirectBreak(viewedKey)}>{directBreakDays.includes(viewedKey) ? 'Desmarcar "trabalhei direto sem intervalo"' : 'Trabalhei direto sem intervalo'}</button></p>
       )}
       <p className="center muted">{subParts.join(' · ')}</p>
       {dayDiscarded > 0 && (
@@ -2027,7 +2048,7 @@ function HojeScreen({
 // Calendário mensal
 // ---------------------------------------------------------------------------
 function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date: string) => void }) {
-  const { settings, punches, marks } = store
+  const { settings, punches, marks, directBreakDays } = store
   const today = new Date()
   const [ym, setYm] = useState({ y: today.getFullYear(), m: today.getMonth() })
   const touchStart = useRef<{ x: number; y: number } | null>(null)
@@ -2045,10 +2066,13 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
   const monthStart = new Date(ym.y, ym.m, 1)
   const monthEnd = new Date(ym.y, ym.m, daysInMonth)
   const todayDay = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-  const monthTotals = sumRange(punches, marks, settings, monthStart, monthEnd < todayDay ? monthEnd : todayDay, todayDay)
+  const monthTotals = sumRange(punches, marks, settings, monthStart, monthEnd < todayDay ? monthEnd : todayDay, todayDay, directBreakDays)
   const monthWorked = monthTotals.worked
   const monthBalance = monthTotals.balance
   const monthOvertime = monthTotals.overtime
+  // Indenização de intervalo no mês (1.0.31, art. 71, § 4º): total à parte,
+  // +50% em dinheiro, nunca somado ao saldo nem às extras.
+  const monthIndemnity = monthTotals.indemnity
   // "Dezembro 2026" — capitaliza só o mês (capitalize no CSS geraria "Dezembro De 2026").
   const monthName = `${first.toLocaleDateString('pt-BR', { month: 'long' }).replace(/^\w/, (c) => c.toUpperCase())} ${ym.y}`
 
@@ -2096,8 +2120,8 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
           // classe .before), só para conferir as folgas da escala. Não conta
           // nada: dot continua 'nenhuma' e o calc já zera antes da contagem.
           const beforeCount = isBeforeCountStart(key, settings)
-          const dot = beforeCount ? 'nenhuma' : dotColor(dt, today, settings, punches, mark)
-          const calc = calcDayForDate(punches, key, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount, minOvertimeOf(settings), settings.breakMinutes)
+          const dot = beforeCount ? 'nenhuma' : dotColor(dt, today, settings, punches, mark, directBreakDays)
+          const calc = calcDayForDate(punches, key, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount, minOvertimeOf(settings), settings.breakMinutes, directBreakDays.includes(key))
           const todayAbonado = isToday && mark && mark.kind !== 'falta' && !beforeCount
           // Folga automática sem batida: só o selo "Folga" — inclusive nos
           // dias antes da contagem (apagado). Com batida, mostra o
@@ -2125,6 +2149,9 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
         <div className="tile"><div className="label">Trabalhado no mês</div><div className="value">{fmtMinutes(monthWorked)}</div></div>
         <div className="tile"><div className="label">Saldo do mês</div><div className={`value${monthBalance < 0 ? ' red' : ''}`}>{fmtMinutes(monthBalance)}</div></div>
         <div className="tile"><div className="label">Extras no mês</div><div className="value">{fmtMinutes(monthOvertime)}</div></div>
+        {monthIndemnity > 0 && (
+          <div className="tile"><div className="label">Indenização de intervalo no mês (art. 71, § 4º)</div><div className="value">{fmtMinutes(monthIndemnity)}</div><div className="muted small">+50% em dinheiro, fora do banco</div></div>
+        )}
       </div>
       <p className="muted small" style={{ margin: '0 16px' }}>
         Legenda: ponto verde = dia registrado corretamente, mesmo com saldo negativo (o saldo negativo é débito, não erro);
@@ -2151,7 +2178,7 @@ function csvCell(v: string | number): string {
  * Marcações, Resumo) e nome datado — o mesmo no Relatório e em Ajustes.
  * A "Carga prevista" da aba Batidas é 0 antes do início da contagem. */
 function exportReportExcel(store: Store, ym: { y: number; m: number }) {
-  const { settings, punches, marks } = store
+  const { settings, punches, marks, directBreakDays } = store
   const today = new Date()
   const daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate()
   const batidas = punches.map((p) => ({
@@ -2161,16 +2188,16 @@ function exportReportExcel(store: Store, ym: { y: number; m: number }) {
     Tag: p.tag || '', Localização: p.location || '', Descrição: p.note || '',
   }))
   const marcacoes = marks.map((m) => ({ Data: m.date, Marcação: MARK_LABEL[m.kind], Observação: m.note || '' }))
-  const resumo: { Data: string; 'Dia da semana': string; Trabalhado: string; 'Carga prevista': string; 'Saldo do dia': string; Marcação: string }[] = []
+  const resumo: { Data: string; 'Dia da semana': string; Trabalhado: string; 'Carga prevista': string; 'Saldo do dia': string; 'Indenização de intervalo (art. 71, § 4º)': string; Marcação: string }[] = []
   for (let d = 1; d <= daysInMonth; d++) {
     const dt = new Date(ym.y, ym.m, d)
     const key = dateKey(dt)
     const mark = marks.find((x) => x.date === key)
-    const c = countedDay(punches, key, settings, today, mark)
+    const c = countedDay(punches, key, settings, today, mark, directBreakDays)
     resumo.push({
       Data: key, 'Dia da semana': WEEKDAYS[dt.getDay()],
       Trabalhado: fmtMinutes(c.worked), 'Carga prevista': fmtMinutes(c.expected),
-      'Saldo do dia': fmtMinutes(c.balance), Marcação: isBeforeCountStart(key, settings) ? 'Fora da contagem' : mark ? MARK_LABEL[mark.kind] : '',
+      'Saldo do dia': fmtMinutes(c.balance), 'Indenização de intervalo (art. 71, § 4º)': fmtMinutes(c.indemnityMinutes), Marcação: isBeforeCountStart(key, settings) ? 'Fora da contagem' : mark ? MARK_LABEL[mark.kind] : '',
     })
   }
   const wb = XLSX.utils.book_new()
@@ -2181,11 +2208,11 @@ function exportReportExcel(store: Store, ym: { y: number; m: number }) {
 }
 
 function RelatorioScreen({ store }: { store: Store }) {
-  const { settings, punches, marks } = store
+  const { settings, punches, marks, directBreakDays } = store
   const today = new Date()
   const [ym, setYm] = useState({ y: today.getFullYear(), m: today.getMonth() })
   const daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate()
-  const rows: { key: string; label: string; worked: number; balance: number; expected: number; mark: DayMark | undefined; punches: Punch[]; before: boolean }[] = []
+  const rows: { key: string; label: string; worked: number; balance: number; expected: number; indemnity: number; mark: DayMark | undefined; punches: Punch[]; before: boolean }[] = []
   let daysWorked = 0, daysFolga = 0
   for (let d = 1; d <= daysInMonth; d++) {
     const dt = new Date(ym.y, ym.m, d)
@@ -2194,19 +2221,22 @@ function RelatorioScreen({ store }: { store: Store }) {
     const dayP = punches.filter((p) => p.date === key)
     const before = isBeforeCountStart(key, settings)
     // Linhas com o saldo CONTADO (M5/M7): o mesmo que entra nos totais.
-    const c = countedDay(punches, key, settings, today, mark)
+    const c = countedDay(punches, key, settings, today, mark, directBreakDays)
     if (!before && diffDays(dt, today) <= 0 && c.expected === 0) daysFolga++
     if (dayP.length > 0) daysWorked++
-    rows.push({ key, label: fmtShortDate(key), worked: c.worked, balance: c.balance, expected: c.expected, mark, punches: dayP, before })
+    rows.push({ key, label: fmtShortDate(key), worked: c.worked, balance: c.balance, expected: c.expected, indemnity: c.indemnityMinutes, mark, punches: dayP, before })
   }
   // Totais (M5/M7): a mesma regra do banco de horas e do mês.
   const monthStart = new Date(ym.y, ym.m, 1)
   const monthEnd = new Date(ym.y, ym.m, daysInMonth)
   const todayDay = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-  const totals = sumRange(punches, marks, settings, monthStart, monthEnd < todayDay ? monthEnd : todayDay, todayDay)
+  const totals = sumRange(punches, marks, settings, monthStart, monthEnd < todayDay ? monthEnd : todayDay, todayDay, directBreakDays)
   const totWorked = totals.worked
   const totBalance = totals.balance
   const totOver = totals.overtime
+  // Indenização de intervalo no mês (1.0.31, art. 71, § 4º): total à parte,
+  // +50% em dinheiro, nunca somado ao saldo nem às extras.
+  const totIndemnity = totals.indemnity
   const maxWorked = Math.max(60, ...rows.map((r) => r.worked))
 
   function exportExcel() {
@@ -2214,10 +2244,10 @@ function RelatorioScreen({ store }: { store: Store }) {
   }
 
   function exportCsv() {
-    const head = 'Data;Dia da semana;Trabalhado;Carga prevista;Saldo do dia;Marcação;Batidas\n'
+    const head = 'Data;Dia da semana;Trabalhado;Carga prevista;Saldo do dia;Indenização de intervalo (art. 71, § 4º);Marcação;Batidas\n'
     const body = rows.map((r) => [
       r.key, WEEKDAYS[parseDateKey(r.key).getDay()], fmtMinutes(r.worked), fmtMinutes(r.expected),
-      fmtMinutes(r.balance), r.before ? 'Fora da contagem' : r.mark ? MARK_LABEL[r.mark.kind] : '',
+      fmtMinutes(r.balance), fmtMinutes(r.indemnity), r.before ? 'Fora da contagem' : r.mark ? MARK_LABEL[r.mark.kind] : '',
       r.punches.map((p) => `${p.time} ${PUNCH_LABEL[p.type]}`).join(' | '),
     ].map(csvCell).join(';')).join('\n')
     download(`orbita-relatorio-${ym.y}-${pad(ym.m + 1)}.csv`, `\uFEFF${head}${body}`, 'text/csv;charset=utf-8')
@@ -2234,6 +2264,9 @@ function RelatorioScreen({ store }: { store: Store }) {
         <div className="tile"><div className="label">Trabalhado</div><div className="value">{fmtMinutes(totWorked)}</div></div>
         <div className="tile"><div className="label">Saldo</div><div className={`value${totBalance < 0 ? ' red' : ''}`}>{fmtMinutes(totBalance)}</div></div>
         <div className="tile"><div className="label">Extras</div><div className="value">{fmtMinutes(totOver)}</div></div>
+        {totIndemnity > 0 && (
+          <div className="tile"><div className="label">Indenização de intervalo (art. 71, § 4º)</div><div className="value">{fmtMinutes(totIndemnity)}</div><div className="muted small">+50% em dinheiro, fora do banco</div></div>
+        )}
         <div className="tile"><div className="label">Empresa</div><div className="value" style={{ fontSize: 16 }}>{settings.companyName || '—'}</div></div>
         <div className="tile"><div className="label">Dias com batida</div><div className="value">{daysWorked}</div></div>
         <div className="tile"><div className="label">Dias de folga</div><div className="value">{daysFolga}</div></div>
@@ -2254,13 +2287,14 @@ function RelatorioScreen({ store }: { store: Store }) {
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Espelho do mês</h3>
         <table className="report">
-          <thead><tr><th>Dia</th><th>Trabalhado</th><th>Saldo</th><th>Obs.</th></tr></thead>
+          <thead><tr><th>Dia</th><th>Trabalhado</th><th>Saldo</th><th>Indenização</th><th>Obs.</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.key}>
                 <td>{r.label}</td>
                 <td>{r.before ? '—' : fmtMinutes(r.worked)}</td>
                 <td>{r.before ? '—' : fmtMinutes(r.balance)}</td>
+                <td>{r.before ? '—' : fmtMinutes(r.indemnity)}</td>
                 <td>{r.before ? 'Fora da contagem' : r.mark ? MARK_LABEL[r.mark.kind] : r.punches.map((p) => `${p.time} ${PUNCH_LABEL[p.type]}`).join(' · ')}</td>
               </tr>
             ))}
@@ -2915,18 +2949,18 @@ export default function App() {
     const punches = await Promise.all(store.punches.map(async (p) => (
       p.photo ? { ...p, photo: await photoToExportDataUrl(p.photo) } : p
     )))
-    const payload = { app: 'orbita', version: 3, exportedAt: new Date().toISOString(), settings: store.settings, punches, marks: store.marks }
+    const payload = { app: 'orbita', version: 3, exportedAt: new Date().toISOString(), settings: store.settings, punches, marks: store.marks, directBreakDays: store.directBreakDays ?? [] }
     const text = JSON.stringify(payload, null, 2)
     // Verificação: o export só sai se o JSON gerado for válido.
-    const check = JSON.parse(text) as { app?: string; version?: number; settings?: unknown; punches?: unknown[]; marks?: unknown[] }
-    if (check.app !== 'orbita' || check.version !== 3 || !check.settings || !Array.isArray(check.punches) || !Array.isArray(check.marks)) {
+    const check = JSON.parse(text) as { app?: string; version?: number; settings?: unknown; punches?: unknown[]; marks?: unknown[]; directBreakDays?: unknown[] }
+    if (check.app !== 'orbita' || check.version !== 3 || !check.settings || !Array.isArray(check.punches) || !Array.isArray(check.marks) || !Array.isArray(check.directBreakDays)) {
       throw new Error('backup inválido')
     }
     return text
   }
 
   /** Exporta o backup JSON e verifica que ele é JSON válido antes de salvar:
-   * monta {app: 'orbita', version: 3, exportedAt, settings, punches, marks}
+   * monta {app: 'orbita', version: 3, exportedAt, settings, punches, marks, directBreakDays}
    * com as fotos em base64 e faz JSON.parse do texto gerado. O salvamento
    * em si é saveBackupText(): no app nativo grava em
    * Documentos/Backup_Orbita e abre o compartilhar (Filesystem + Share);
@@ -2958,6 +2992,7 @@ export default function App() {
         settings: normalizeSettings(data.settings),
         punches: data.punches,
         marks: data.marks,
+        directBreakDays: data.directBreakDays,
       })
       setTab('hoje')
       return 'applied'
@@ -3084,6 +3119,13 @@ export default function App() {
           onAttachPhoto={(id, photo) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo } : p)) }))}
           onSaveSettings={(s) => update((prev) => ({ ...prev, settings: s }))}
           onRemoveMark={(date) => update((prev) => ({ ...prev, marks: prev.marks.filter((x) => x.date !== date) }))}
+          onToggleDirectBreak={(date) => update((prev) => {
+            // 1.0.31: marca/desmarca o dia como "Trabalhei direto sem
+            // intervalo" — só uma exceção por dia, editável; o padrão
+            // continua sendo o desconto automático do intervalo.
+            const days = prev.directBreakDays ?? []
+            return { ...prev, directBreakDays: days.includes(date) ? days.filter((x) => x !== date) : [...days, date] }
+          })}
         />
       )}
       {tab === 'calendario' && <CalendarioScreen store={store} onOpenDay={(date) => { setViewedDay(date); setTab('hoje') }} />}
@@ -3096,7 +3138,7 @@ export default function App() {
             // m22: apagar tudo zera o app — dia exibido, boas-vindas e os
             // metas do Drive, do lembrete e do aviso de carga voltam ao
             // zero, e a conta do Drive é desconectada.
-            update(() => ({ settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] }))
+            update(() => ({ settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [], directBreakDays: [] }))
             setEditingSettings(false)
             setTab('hoje')
             setViewedDay(null)
