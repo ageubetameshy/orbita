@@ -43,6 +43,7 @@
 import { Capacitor } from '@capacitor/core'
 
 import { OrbitaGoogleAuth } from 'orbita-google-auth'
+import { validateBackupData } from './ponto'
 
 /** Escopos do token: identidade da conta + a pasta oculta do app. O
  * plugin nativo pede os mesmos escopos no Android (ver
@@ -58,13 +59,6 @@ export const DRIVE_SCOPES = [
 export function cloudBackupFileName(d = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `orbita-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`
-}
-
-/** O login nativo não precisa de Client ID no código: o Play Services
- * confere o app pelo pacote + assinatura. Configuração já feita no Google
- * Cloud (projeto "Orbita", em produção). */
-export function isDriveConfigured(): boolean {
-  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +133,11 @@ export async function signInDrive(): Promise<string> {
  * toque em "Conectar conta Google". Só pode abrir a tela de consentimento
  * do Google se ele nunca tiver autorizado o escopo do Drive, o que não
  * acontece após um login com sucesso.
+ *
+ * m18: o plugin devolve o e-mail junto com o token — ele é conferido com
+ * o e-mail guardado. Se a última conta do aparelho for outra, a sessão
+ * NÃO é restaurada com o e-mail antigo (o backup iria para o Drive
+ * errado com o e-mail antigo exibido).
  */
 export async function tryRestoreDriveSession(): Promise<boolean> {
   if (!Capacitor.isNativePlatform()) return false
@@ -147,8 +146,13 @@ export async function tryRestoreDriveSession(): Promise<boolean> {
   if (!storedEmail) return false
   try {
     const fresh = await OrbitaGoogleAuth.getAccessToken()
+    if (!fresh.email || fresh.email !== storedEmail) {
+      accessToken = null
+      signedInEmail = null
+      return false
+    }
     accessToken = fresh.accessToken
-    signedInEmail = storedEmail
+    signedInEmail = fresh.email
     return true
   } catch {
     accessToken = null
@@ -177,7 +181,15 @@ async function getAccessToken(): Promise<string> {
   // um token válido no Play Services, renovando quando preciso.
   try {
     const fresh = await OrbitaGoogleAuth.getAccessToken()
+    // m18: se a conta que devolveu o token não é a da sessão, a sessão
+    // não vale — a conta do aparelho mudou.
+    if (signedInEmail && (!fresh.email || fresh.email !== signedInEmail)) {
+      accessToken = null
+      signedInEmail = null
+      throw new Error('A conta Google do aparelho mudou. Conecte a conta de novo.')
+    }
     accessToken = fresh.accessToken
+    if (fresh.email) signedInEmail = fresh.email
     return accessToken
   } catch (e) {
     accessToken = null
@@ -218,6 +230,32 @@ async function driveFetch(path: string, init: RequestInit, retried = false): Pro
 }
 
 // ---------------------------------------------------------------------------
+// Bloqueio único de upload (m19): um só upload ao Drive por vez — manual,
+// automático e menu. Dois uploads ao mesmo arquivo invalidavam o token um
+// do outro (o plugin usa forceFresh) e davam 401 depois do único retry.
+// ---------------------------------------------------------------------------
+let driveUploadRunning = false
+
+/** true quando já há um upload ao Drive em andamento. */
+export function isDriveUploadRunning(): boolean {
+  return driveUploadRunning
+}
+
+/** Executa fn com o bloqueio de upload do Drive. Devolve { ok: false }
+ * quando já há um upload em andamento — quem chamou mostra "já há um
+ * backup em andamento" em vez de subir junto e falhar com 401. */
+export async function tryDriveUpload<T>(fn: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false }> {
+  if (driveUploadRunning) return { ok: false }
+  driveUploadRunning = true
+  try {
+    const value = await fn()
+    return { ok: true, value }
+  } finally {
+    driveUploadRunning = false
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Arquivos de backup na appDataFolder
 // ---------------------------------------------------------------------------
 export interface CloudBackupFile {
@@ -228,12 +266,19 @@ export interface CloudBackupFile {
 
 async function listCloudBackups(): Promise<CloudBackupFile[]> {
   const q = `'appDataFolder' in parents and name contains 'orbita-backup-' and trashed = false`
-  const res = await driveFetch(
-    `/drive/v3/files?q=${encodeURIComponent(q)}&spaces=appDataFolder&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=10`,
-    { method: 'GET' },
-  )
-  const data = (await res.json()) as { files?: CloudBackupFile[] }
-  return data.files ?? []
+  const all: CloudBackupFile[] = []
+  let pageToken: string | undefined
+  // m17: pageSize 10 podia esconder o arquivo de hoje e gerar duplicata
+  // em vez de atualizar. Pagina até 100 por vez (limite prático: 500).
+  do {
+    let url = `/drive/v3/files?q=${encodeURIComponent(q)}&spaces=appDataFolder&fields=${encodeURIComponent('nextPageToken,files(id,name,modifiedTime)')}&orderBy=modifiedTime desc&pageSize=100`
+    if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`
+    const res = await driveFetch(url, { method: 'GET' })
+    const data = (await res.json()) as { files?: CloudBackupFile[]; nextPageToken?: string }
+    all.push(...(data.files ?? []))
+    pageToken = data.nextPageToken
+  } while (pageToken && all.length < 500)
+  return all
 }
 
 /** Envia o backup JSON para o Drive: cria o arquivo do dia, ou atualiza o
@@ -258,21 +303,39 @@ export async function uploadBackupToDrive(fileName: string, text: string): Promi
     body: JSON.stringify({ name: fileName, mimeType: 'application/json', parents: ['appDataFolder'] }),
   })
   const created = (await createdRes.json()) as { id: string }
-  const uploadedRes = await driveFetch(`/upload/drive/v3/files/${created.id}?uploadType=media&fields=modifiedTime`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: text,
-  })
-  const uploaded = (await uploadedRes.json()) as { modifiedTime: string }
-  return { fileName, modifiedTime: uploaded.modifiedTime }
+  try {
+    const uploadedRes = await driveFetch(`/upload/drive/v3/files/${created.id}?uploadType=media&fields=modifiedTime`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: text,
+    })
+    const uploaded = (await uploadedRes.json()) as { modifiedTime: string }
+    return { fileName, modifiedTime: uploaded.modifiedTime }
+  } catch (e) {
+    // m17: o POST de metadados e o PATCH de mídia são separados — se o
+    // PATCH falhar, o arquivo fica vazio no Drive e vira o "mais recente"
+    // na próxima restauração. Apaga o órfão antes de devolver o erro.
+    try {
+      await driveFetch(`/drive/v3/files/${created.id}`, { method: 'DELETE' })
+    } catch { /* a limpeza é o melhor esforço; o erro original vale */ }
+    throw e
+  }
 }
 
-/** Baixa o backup mais recente da appDataFolder. Null quando não há nenhum. */
+/** Baixa o backup mais recente da appDataFolder. Null quando não há nenhum.
+ * m17: percorre a lista (do mais recente ao mais antigo) até achar um
+ * texto JSON válido — um arquivo vazio ou corrompido não bloqueia a
+ * restauração quando há um backup bom anterior. */
 export async function downloadLatestBackupFromDrive(): Promise<{ fileName: string; modifiedTime: string; text: string } | null> {
   const files = await listCloudBackups()
-  const latest = files[0]
-  if (!latest) return null
-  const res = await driveFetch(`/drive/v3/files/${latest.id}?alt=media`, { method: 'GET' })
-  const text = await res.text()
-  return { fileName: latest.name, modifiedTime: latest.modifiedTime, text }
+  for (const file of files) {
+    const res = await driveFetch(`/drive/v3/files/${file.id}?alt=media`, { method: 'GET' })
+    const text = await res.text()
+    try {
+      if (validateBackupData(JSON.parse(text))) {
+        return { fileName: file.name, modifiedTime: file.modifiedTime, text }
+      }
+    } catch { /* texto inválido: tenta o próximo arquivo */ }
+  }
+  return null
 }

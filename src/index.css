@@ -142,6 +142,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .daycell.todayAbonado .worked { color: #fff; }
 .daycell.todayAbonado .marklabel { color: #fff; }
 .menu { position: relative; }
+.menubackdrop { position: fixed; inset: 0; z-index: 15; background: transparent; }
 .menu .pop { position: absolute; right: 0; top: 46px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.15); min-width: 200px; z-index: 20; overflow: hidden; }
 .menu .pop button { display: block; width: 100%; text-align: left; background: none; border: none; padding: 12px 14px; }
 .menu .pop button svg { vertical-align: -4px; margin-right: 8px; }

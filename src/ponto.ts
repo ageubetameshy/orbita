@@ -128,8 +128,10 @@ export function diffDays(a: Date, b: Date): number {
   return Math.round((x - y) / 86400000)
 }
 
-/** "HH:MM" -> minutos desde 00:00 */
+/** "HH:MM" -> minutos desde 00:00. Valor inválido/ausente vale 0 (nunca
+ * quebra: um registro corrompido sem hora não pode derrubar o app). */
 export function toMinutes(t: string): number {
+  if (typeof t !== 'string') return 0
   const [h, m] = t.split(':').map(Number)
   return (h || 0) * 60 + (m || 0)
 }
@@ -274,11 +276,55 @@ export interface DayCalc {
 }
 
 /**
+ * Batidas do dia seguinte que fecham um período aberto no fim do dia
+ * (C1 — plantão que passa da meia-noite): entrada 22:00 e saída 06:00
+ * "do dia seguinte" formam um só plantão de 8:00. Sem isso, o dia
+ * ficava pendente com saldo -carga e o dia seguinte, inválido.
+ * Só emparelha quando o dia termina com período aberto E o dia seguinte
+ * começa fechando o período (intervalo ou saída). Se o dia seguinte
+ * começa com entrada, o período ficou aberto de verdade (pendente).
+ * Devolve as batidas do dia seguinte até a primeira saída — o plantão
+ * termina nela; quem chama soma 1440 min aos horários delas.
+ */
+export function overnightCarryPunches(dayPunches: Punch[], nextDayPunches: Punch[]): Punch[] {
+  if (dayPunches.length === 0 || nextDayPunches.length === 0) return []
+  const day = [...dayPunches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
+  const next = [...nextDayPunches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
+  let open: number | null = null
+  for (const p of day) {
+    const t = toMinutes(p.time)
+    if (p.type === 'entrada' || p.type === 'volta') open = t
+    else if (open !== null) open = null
+  }
+  if (open === null) return [] // dia fechado: nada a emparelhar no dia seguinte
+  const first = next[0]
+  if (first.type !== 'intervalo' && first.type !== 'saida') return []
+  const out: Punch[] = []
+  for (const p of next) {
+    out.push(p)
+    if (p.type === 'saida') break
+  }
+  return out
+}
+
+/** Batidas do dia que pertencem ao próprio dia: exclui as que o plantão
+ * do dia anterior já consumiu (a saída da madrugada). */
+export function remainingDayPunches(allPunches: Punch[], key: string): Punch[] {
+  const dayP = allPunches.filter((p) => p.date === key)
+  const prevKey = dateKey(addDays(parseDateKey(key), -1))
+  const prevP = allPunches.filter((p) => p.date === prevKey)
+  const consumed = new Set(overnightCarryPunches(prevP, dayP).map((p) => p.id))
+  return dayP.filter((p) => !consumed.has(p.id))
+}
+
+/**
  * Emparelha as batidas por horário: entrada abre um período,
  * intervalo/saída fecham. Volta reabre. Duas entradas seguidas,
  * saída antes da entrada, etc. marcam o dia como inválido.
+ * `nextDayPunches` (C1): batidas do dia seguinte que fecham um período
+ * aberto neste dia — entram na linha do tempo com +24h.
  */
-export function calcDay(punches: Punch[], expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false): DayCalc {
+export function calcDay(punches: Punch[], expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false, nextDayPunches?: Punch[]): DayCalc {
   if (beforeCount) {
     // Dia antes do início da contagem (igual à plataforma): carga 0, saldo 0,
     // fora dos totais. As batidas antigas continuam listadas e o trabalhado
@@ -293,17 +339,29 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
     }
     return { worked, expected: 0, balance: 0, overtime: 0, status: 'antes-inicio', invalidSequence: false, complete: true }
   }
+  // Falta marcada: as batidas do dia são desconsideradas (igual à
+  // plataforma) — o dia debita a carga inteira. O aviso ao marcar um dia
+  // com batidas (M2) evita que isso aconteça por engano.
+  if (mark && mark.kind === 'falta') {
+    return { worked: 0, expected, balance: -expected, overtime: 0, status: 'invalido', invalidSequence: false, complete: true }
+  }
   if (mark && mark.kind !== 'falta') {
     return { worked: 0, expected: 0, balance: 0, overtime: 0, status: 'abonado', invalidSequence: false, complete: true }
   }
   const sorted = [...punches].sort((a, b) => toMinutes(a.time) - toMinutes(b.time))
+  // Plantão que passa da meia-noite (C1): as batidas do dia seguinte que
+  // fecham o período aberto entram na linha do tempo com +24h.
+  const carry = nextDayPunches ? overnightCarryPunches(sorted, nextDayPunches) : []
+  const timeline = [
+    ...sorted.map((p) => ({ type: p.type, t: toMinutes(p.time) })),
+    ...carry.map((p) => ({ type: p.type, t: toMinutes(p.time) + 1440 })),
+  ]
   let worked = 0
   let open: number | null = null
   let invalid = false
   let complete = sorted.length > 0
-  for (const p of sorted) {
-    const t = toMinutes(p.time)
-    if (p.type === 'entrada' || p.type === 'volta') {
+  for (const { type, t } of timeline) {
+    if (type === 'entrada' || type === 'volta') {
       if (open !== null) invalid = true
       open = t
     } else {
@@ -326,11 +384,16 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
     if (asOfMinutes != null && asOfMinutes > open) worked += asOfMinutes - open
   }
   if (sorted.length === 0) complete = false
-  // Igual à plataforma atual: saldo = trabalhado - esperado, sem zerar
-  // saldos pequenos pela tolerância (a tolerância fica só registrada na
-  // configuração). `tolerance` é mantido na assinatura por compatibilidade.
-  void tolerance
-  const balance = worked - expected
+  // C3: o dia só está completo quando a última batida é a saída (ou há
+  // marcação). Intervalo como última batida deixa o dia pendente — antes,
+  // [entrada, intervalo] contava como dia fechado com -6:00 no banco.
+  const lastType = timeline.length > 0 ? timeline[timeline.length - 1].type : null
+  if (complete && lastType !== 'saida') complete = false
+  // Tolerância (M4): saldo do dia com |saldo| <= tolerância conta como
+  // zero — é o que o formulário sempre prometeu ("Saldos dentro da
+  // tolerância contam como zero"). Vale para saldo, banco e extras.
+  const rawBalance = worked - expected
+  const balance = Math.abs(rawBalance) <= tolerance ? 0 : rawBalance
   const overtime = balance > 0 ? balance : 0
   let status: DayStatus
   if (invalid) status = 'invalido'
@@ -341,8 +404,103 @@ export function calcDay(punches: Punch[], expected: number, tolerance: number, m
   // seguidas, saída antes da entrada etc.).
   else if (balance < 0) status = 'debito'
   else status = 'ok'
-  if (mark && mark.kind === 'falta') status = 'invalido'
   return { worked, expected, balance, overtime, status, invalidSequence: invalid, complete }
+}
+
+/** Cálculo do dia com o pareamento da meia-noite (C1): recebe TODAS as
+ * batidas e a data do dia; exclui as batidas que o dia anterior consumiu
+ * (a saída da madrugada) e emparelha a saída do dia seguinte que fecha
+ * o período aberto neste dia. */
+export function calcDayForDate(allPunches: Punch[], key: string, expected: number, tolerance: number, mark?: DayMark, asOfMinutes?: number, beforeCount = false): DayCalc {
+  const remaining = remainingDayPunches(allPunches, key)
+  const nextKey = dateKey(addDays(parseDateKey(key), 1))
+  const nextP = allPunches.filter((p) => p.date === nextKey)
+  return calcDay(remaining, expected, tolerance, mark, asOfMinutes, beforeCount, nextP)
+}
+
+export interface CountedDay {
+  worked: number
+  expected: number
+  balance: number
+  overtime: number
+  status: DayStatus
+  complete: boolean
+  invalidSequence: boolean
+  /** true quando o dia não tem registro próprio (sem batidas restantes). */
+  noRecord: boolean
+}
+
+/**
+ * Saldo CONTADO do dia (M5/M7 — regra única para Hoje, mês e relatório):
+ * - antes da contagem ou futuro: 0 (neutro);
+ * - marcação abonada: 0; falta: -carga;
+ * - dia de trabalho passado sem batida: -carga (falta implícita);
+ * - dia com batidas mas sem fechar (período aberto): 0 até fechar (C3);
+ * - dia fechado: saldo calculado (com tolerância, M4);
+ * - folga com trabalho: o trabalhado soma como extra positivo.
+ * O dia de hoje nunca debita por falta implícita: enquanto o dia não
+ * acabou, sem batida o saldo contado é 0.
+ */
+export function countedDay(allPunches: Punch[], key: string, s: Settings, today: Date, mark?: DayMark): CountedDay {
+  const date = parseDateKey(key)
+  if (isBeforeCountStart(key, s)) {
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, status: 'antes-inicio', complete: true, invalidSequence: false, noRecord: true }
+  }
+  const expected = expectedMinutes(date, s)
+  const isFuture = diffDays(date, today) > 0
+  const isToday = dateKey(date) === dateKey(today)
+  if (isFuture) {
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true }
+  }
+  if (mark && mark.kind !== 'falta') {
+    return { worked: 0, expected: 0, balance: 0, overtime: 0, status: 'abonado', complete: true, invalidSequence: false, noRecord: false }
+  }
+  if (mark && mark.kind === 'falta') {
+    return { worked: 0, expected, balance: -expected, overtime: 0, status: 'invalido', complete: true, invalidSequence: false, noRecord: false }
+  }
+  const remaining = remainingDayPunches(allPunches, key)
+  if (remaining.length === 0) {
+    // Sem registro próprio no dia.
+    if (isToday || expected === 0) {
+      return { worked: 0, expected, balance: 0, overtime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true }
+    }
+    // Dia de trabalho passado sem batida: falta implícita, debita a carga.
+    return { worked: 0, expected, balance: -expected, overtime: 0, status: 'pendente', complete: false, invalidSequence: false, noRecord: true }
+  }
+  const calc = calcDayForDate(allPunches, key, expected, s.toleranceMinutes, mark)
+  if (!calc.complete) {
+    // Período aberto: fora do saldo até fechar (C3).
+    return { worked: calc.worked, expected, balance: 0, overtime: 0, status: 'pendente', complete: false, invalidSequence: calc.invalidSequence, noRecord: false }
+  }
+  return { worked: calc.worked, expected, balance: calc.balance, overtime: calc.overtime, status: calc.status, complete: true, invalidSequence: calc.invalidSequence, noRecord: false }
+}
+
+/** Soma trabalhado/saldo/extras num intervalo de datas (M5/M7): a mesma
+ * função alimenta o banco de horas (Hoje), os totais do mês (Calendário)
+ * e os totais do relatório — um só "saldo total", sem divergência. */
+export function sumRange(punches: Punch[], marks: DayMark[], s: Settings, from: Date, to: Date, today: Date): { worked: number; balance: number; overtime: number } {
+  let worked = 0
+  let balance = 0
+  let overtime = 0
+  for (let d = new Date(from); diffDays(d, to) <= 0; d = addDays(d, 1)) {
+    const key = dateKey(d)
+    const mark = marks.find((m) => m.date === key)
+    const c = countedDay(punches, key, s, today, mark)
+    worked += c.worked
+    balance += c.balance
+    overtime += c.overtime
+  }
+  return { worked, balance, overtime }
+}
+
+/** Primeira data que entra no banco de horas: a "Contagem começa em",
+ * ou a data do registro mais antigo quando não há contagem definida. */
+export function bankStartDate(punches: Punch[], marks: DayMark[], s: Settings): Date {
+  if (s.countFrom) return parseDateKey(s.countFrom)
+  let earliest: string | null = null
+  for (const p of punches) if (!earliest || p.date < earliest) earliest = p.date
+  for (const m of marks) if (!earliest || m.date < earliest) earliest = m.date
+  return earliest ? parseDateKey(earliest) : new Date()
 }
 
 /** Próximo tipo de batida sugerido, conforme as batidas que já existem. */
@@ -372,26 +530,33 @@ export function suggestions(s: Settings): { type: PunchType; time: string }[] {
   ]
 }
 
-/** Cor da bolinha do calendário para um dia. */
+/** Cor da bolinha do calendário para um dia. Recebe TODAS as batidas:
+ * o pareamento da meia-noite (C1) é considerado — a saída da madrugada
+ * pertence ao plantão do dia anterior e não conta como registro do dia. */
 export function dotColor(
   date: Date,
   today: Date,
   s: Settings,
-  punches: Punch[],
+  allPunches: Punch[],
   mark?: DayMark,
 ): 'verde' | 'vermelha' | 'preta' | 'roxa' | 'nenhuma' {
   // Dia antes do início da contagem: apagado, sem bolinha de nenhuma cor.
   if (!countsForBalance(date, s)) return 'nenhuma'
   if (mark && mark.kind !== 'falta') return 'roxa'
+  // Falta marcada: bolinha vermelha (M15) — antes, a falta só era checada
+  // no status e o dot ficava verde quando havia batidas no dia.
+  if (mark && mark.kind === 'falta') return 'vermelha'
+  const key = dateKey(date)
+  const remaining = remainingDayPunches(allPunches, key)
   const isFuture = diffDays(date, today) > 0
-  const isToday = dateKey(date) === dateKey(today)
-  if (punches.length === 0) {
+  const isToday = key === dateKey(today)
+  if (remaining.length === 0) {
     // Folga automática sem batida: só o selo "Folga", sem bolinha.
     if (isFolga(date, s)) return 'nenhuma'
     if (isFuture || isToday) return 'preta' // ainda sem batida
     return 'vermelha' // dia de trabalho passado sem registro
   }
-  const calc = calcDay(punches, expectedMinutes(date, s), s.toleranceMinutes, mark)
+  const calc = calcDayForDate(allPunches, key, expectedMinutes(date, s), s.toleranceMinutes, mark)
   if (calc.invalidSequence) return 'vermelha'
   if (!calc.complete) {
     // Período em andamento: verde se é hoje/futuro, vermelho se ficou aberto num dia passado.
@@ -405,4 +570,171 @@ export function dotColor(
 
 export function uid(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+// ---------------------------------------------------------------------------
+// Validação de backup JSON (C2): um backup com batida sem time/type/date
+// era aceito, salvo, e depois toda abertura do app quebrava em toMinutes.
+// Agora a importação valida tudo antes de aplicar, e o store guardado é
+// recuperado (o inválido é descartado) em vez de travar o app.
+// ---------------------------------------------------------------------------
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+function isValidDateKey(k: unknown): k is string {
+  if (typeof k !== 'string' || !DATE_RE.test(k)) return false
+  const d = parseDateKey(k)
+  if (Number.isNaN(d.getTime())) return false
+  // O construtor de Date normaliza mês/dia fora da faixa (13 → janeiro do
+  // ano seguinte, dia 40 → mês seguinte): confere se a data montada bate
+  // com o texto, senão "2026-13-40" passaria como válida.
+  const [y, m, day] = k.split('-').map(Number)
+  return d.getFullYear() === y && d.getMonth() === m - 1 && d.getDate() === day
+}
+
+export function isValidPunch(p: unknown): p is Punch {
+  if (!p || typeof p !== 'object') return false
+  const q = p as Record<string, unknown>
+  return typeof q.id === 'string' && !!q.id
+    && isValidDateKey(q.date)
+    && typeof q.time === 'string' && TIME_RE.test(q.time)
+    && typeof q.type === 'string' && q.type in PUNCH_LABEL
+}
+
+export function isValidMark(m: unknown): m is DayMark {
+  if (!m || typeof m !== 'object') return false
+  const q = m as Record<string, unknown>
+  return isValidDateKey(q.date)
+    && typeof q.kind === 'string' && q.kind in MARK_LABEL
+}
+
+function isNumInRange(v: unknown, min: number, max: number): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max
+}
+
+/** Valida as configurações de um backup (C2): campo presente com tipo
+ * ou faixa errados invalida o backup; campo ausente (backup v1) vale o
+ * padrão. Devolve as configurações normalizadas ou null. */
+export function validateSettings(s: unknown): Settings | null {
+  if (!s || typeof s !== 'object') return null
+  const q = s as Record<string, unknown>
+  if (q.scale !== undefined && q.scale !== 'manual' && q.scale !== '5x2' && q.scale !== '6x1' && q.scale !== '12x36') return null
+  if (q.weeklyMinutes !== undefined) {
+    if (!Array.isArray(q.weeklyMinutes) || q.weeklyMinutes.length !== 7 || (q.weeklyMinutes as unknown[]).some((n) => !isNumInRange(n, 0, 1440))) return null
+  }
+  if (q.workdayMinutes !== undefined && !isNumInRange(q.workdayMinutes, 0, 1440)) return null
+  if (q.breakMinutes !== undefined && !isNumInRange(q.breakMinutes, 0, 1440)) return null
+  if (q.toleranceMinutes !== undefined && !isNumInRange(q.toleranceMinutes, 0, 1440)) return null
+  if (q.initialBalanceMinutes !== undefined && (typeof q.initialBalanceMinutes !== 'number' || !Number.isFinite(q.initialBalanceMinutes))) return null
+  for (const k of ['expectedIn', 'expectedBreakStart', 'expectedBreakEnd', 'expectedOut'] as const) {
+    if (q[k] !== undefined && (typeof q[k] !== 'string' || !TIME_RE.test(q[k]))) return null
+  }
+  if (q.companyName !== undefined && typeof q.companyName !== 'string') return null
+  if (q.role !== undefined && typeof q.role !== 'string') return null
+  if (q.anchorDate !== undefined && q.anchorDate !== null && !isValidDateKey(q.anchorDate)) return null
+  if (q.countFrom !== undefined && q.countFrom !== null && !isValidDateKey(q.countFrom)) return null
+  if (q.autoBackup !== undefined && q.autoBackup !== 'off' && q.autoBackup !== 'daily' && q.autoBackup !== 'weekly' && q.autoBackup !== 'monthly') return null
+  if (q.lastAutoBackupAt !== undefined && q.lastAutoBackupAt !== null && typeof q.lastAutoBackupAt !== 'string') return null
+  if (q.customLoad !== undefined && typeof q.customLoad !== 'boolean') return null
+  const merged: Settings = {
+    ...DEFAULT_SETTINGS,
+    ...(typeof q.companyName === 'string' ? { companyName: q.companyName } : {}),
+    ...(typeof q.role === 'string' ? { role: q.role } : {}),
+    ...(typeof q.scale === 'string' ? { scale: q.scale as Scale } : {}),
+    ...(Array.isArray(q.weeklyMinutes) ? { weeklyMinutes: [...(q.weeklyMinutes as number[])] } : {}),
+    ...(typeof q.workdayMinutes === 'number' ? { workdayMinutes: q.workdayMinutes } : {}),
+    ...(typeof q.customLoad === 'boolean' ? { customLoad: q.customLoad } : {}),
+    ...(typeof q.expectedIn === 'string' ? { expectedIn: q.expectedIn } : {}),
+    ...(typeof q.expectedBreakStart === 'string' ? { expectedBreakStart: q.expectedBreakStart } : {}),
+    ...(typeof q.expectedBreakEnd === 'string' ? { expectedBreakEnd: q.expectedBreakEnd } : {}),
+    ...(typeof q.expectedOut === 'string' ? { expectedOut: q.expectedOut } : {}),
+    ...(typeof q.breakMinutes === 'number' ? { breakMinutes: q.breakMinutes } : {}),
+    ...(typeof q.toleranceMinutes === 'number' ? { toleranceMinutes: q.toleranceMinutes } : {}),
+    ...(typeof q.initialBalanceMinutes === 'number' ? { initialBalanceMinutes: q.initialBalanceMinutes } : {}),
+    ...(q.anchorDate === null || typeof q.anchorDate === 'string' ? { anchorDate: q.anchorDate as string | null } : {}),
+    ...(q.countFrom === null || typeof q.countFrom === 'string' ? { countFrom: q.countFrom as string | null } : {}),
+    ...(typeof q.autoBackup === 'string' ? { autoBackup: q.autoBackup as Settings['autoBackup'] } : {}),
+    ...(q.lastAutoBackupAt === null || typeof q.lastAutoBackupAt === 'string' ? { lastAutoBackupAt: q.lastAutoBackupAt as string | null } : {}),
+  }
+  return normalizeSettings(merged)
+}
+
+/** Valida um backup JSON inteiro (C2): cada batida, cada marcação e as
+ * configurações. Devolve os dados normalizados ou null quando inválido —
+ * nada é aplicado nesse caso. Aceita v1 (campos ausentes valem os padrões)
+ * e v3 (campos app/version ignorados). */
+export function validateBackupData(data: unknown): { settings: Settings; punches: Punch[]; marks: DayMark[] } | null {
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  if (!Array.isArray(d.punches)) return null
+  const punches: Punch[] = []
+  for (const p of d.punches as unknown[]) {
+    if (!isValidPunch(p)) return null
+    punches.push({
+      id: p.id, date: p.date, time: p.time, type: p.type,
+      ...(typeof p.tag === 'string' ? { tag: p.tag } : {}),
+      ...(typeof p.note === 'string' ? { note: p.note } : {}),
+      ...(typeof p.location === 'string' ? { location: p.location } : {}),
+      ...(typeof p.lat === 'number' ? { lat: p.lat } : {}),
+      ...(typeof p.lng === 'number' ? { lng: p.lng } : {}),
+      ...(typeof p.photo === 'string' ? { photo: p.photo } : {}),
+    })
+  }
+  const marks: DayMark[] = []
+  if (d.marks !== undefined) {
+    if (!Array.isArray(d.marks)) return null
+    for (const m of d.marks as unknown[]) {
+      if (!isValidMark(m)) return null
+      marks.push({ date: m.date, kind: m.kind, ...(typeof m.note === 'string' ? { note: m.note } : {}) })
+    }
+  }
+  const settings = d.settings == null ? { ...DEFAULT_SETTINGS } : validateSettings(d.settings)
+  if (!settings) return null
+  return { settings, punches, marks }
+}
+
+/** Recupera as configurações de um store guardado: aproveita os campos
+ * válidos e ignora os inválidos (com limites) em vez de zerar tudo. */
+function sanitizeSettings(s: unknown): Settings {
+  if (!s || typeof s !== 'object') return { ...DEFAULT_SETTINGS }
+  const q = s as Record<string, unknown>
+  const out = { ...DEFAULT_SETTINGS }
+  if (typeof q.companyName === 'string') out.companyName = q.companyName
+  if (typeof q.role === 'string') out.role = q.role
+  if (q.scale === 'manual' || q.scale === '5x2' || q.scale === '6x1' || q.scale === '12x36') out.scale = q.scale
+  if (Array.isArray(q.weeklyMinutes) && q.weeklyMinutes.length === 7 && (q.weeklyMinutes as unknown[]).every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    out.weeklyMinutes = (q.weeklyMinutes as number[]).map((n) => Math.min(1440, Math.max(0, Math.round(n))))
+  }
+  if (typeof q.workdayMinutes === 'number' && Number.isFinite(q.workdayMinutes)) out.workdayMinutes = Math.min(1440, Math.max(0, Math.round(q.workdayMinutes)))
+  if (typeof q.customLoad === 'boolean') out.customLoad = q.customLoad
+  for (const k of ['expectedIn', 'expectedBreakStart', 'expectedBreakEnd', 'expectedOut'] as const) {
+    if (typeof q[k] === 'string' && TIME_RE.test(q[k])) out[k] = q[k]
+  }
+  if (typeof q.breakMinutes === 'number' && Number.isFinite(q.breakMinutes)) out.breakMinutes = Math.min(1440, Math.max(0, Math.round(q.breakMinutes)))
+  if (typeof q.toleranceMinutes === 'number' && Number.isFinite(q.toleranceMinutes)) out.toleranceMinutes = Math.min(1440, Math.max(0, Math.round(q.toleranceMinutes)))
+  if (typeof q.initialBalanceMinutes === 'number' && Number.isFinite(q.initialBalanceMinutes)) out.initialBalanceMinutes = Math.round(q.initialBalanceMinutes)
+  if (q.anchorDate === null || isValidDateKey(q.anchorDate)) out.anchorDate = q.anchorDate as string | null
+  if (q.countFrom === null || isValidDateKey(q.countFrom)) out.countFrom = q.countFrom as string | null
+  if (q.autoBackup === 'off' || q.autoBackup === 'daily' || q.autoBackup === 'weekly' || q.autoBackup === 'monthly') out.autoBackup = q.autoBackup
+  if (q.lastAutoBackupAt === null || typeof q.lastAutoBackupAt === 'string') out.lastAutoBackupAt = q.lastAutoBackupAt as string | null
+  // m25: se a carga foi limitada e deixou de ser um padrão da escala, ela
+  // é personalizada — senão o normalizeSettings abaixo a reporia pelo
+  // padrão (um workdayMinutes corrompido de 99999 viraria 528 em vez de 1440).
+  if ((out.scale === '5x2' || out.scale === '6x1') && !out.customLoad) {
+    const standards = out.scale === '5x2' ? [528, 504, 480] : [440, 420, 400]
+    if (!standards.includes(out.workdayMinutes)) out.customLoad = true
+  }
+  return normalizeSettings(out)
+}
+
+/** Recupera um store guardado (C2): aproveita as batidas e marcações
+ * válidas e as configurações válidas; o inválido é descartado em vez de
+ * travar a abertura do app. */
+export function sanitizeStore(data: unknown): { settings: Settings; punches: Punch[]; marks: DayMark[] } {
+  const valid = validateBackupData(data)
+  if (valid) return valid
+  const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+  const punches = (Array.isArray(d.punches) ? d.punches : []).filter(isValidPunch)
+  const marks = (Array.isArray(d.marks) ? d.marks : []).filter(isValidMark)
+  return { settings: sanitizeSettings(d.settings), punches, marks }
 }

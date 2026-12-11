@@ -7,15 +7,15 @@ import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import { Geolocation } from '@capacitor/geolocation'
 import {
-  cloudBackupFileName, downloadLatestBackupFromDrive, getDriveEmail, isDriveConfigured,
+  cloudBackupFileName, downloadLatestBackupFromDrive, getDriveEmail,
   isDriveSignedIn, loadDriveMeta, saveDriveMeta, signInDrive, signOutDrive,
-  tryRestoreDriveSession, uploadBackupToDrive,
+  tryDriveUpload, tryRestoreDriveSession, uploadBackupToDrive,
 } from './drive'
 import {
-  addDays, calcDay, countsForBalance, dateKey, DEFAULT_SETTINGS, defaultLoadForScale, diffDays, dotColor,
+  addDays, bankStartDate, calcDayForDate, countedDay, countsForBalance, dateKey, DEFAULT_SETTINGS, defaultLoadForScale, diffDays, dotColor,
   expectedMinutes, fmtHHMM, fmtLongDate, fmtMinutes, fmtShortDate, isBeforeCountStart, isFolga, MARK_LABEL,
-  nextPunchType, normalizeSettings, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, toDigits, toMinutes,
-  uid, WEEKDAYS, WEEKDAYS_SHORT,
+  nextPunchType, normalizeSettings, pad, parseDateKey, PUNCH_LABEL, rtlMinutes, sanitizeStore, sumRange, toDigits, toMinutes,
+  uid, validateBackupData, WEEKDAYS, WEEKDAYS_SHORT,
 } from './ponto'
 import type { DayMark, MarkKind, Punch, PunchType, Scale, Settings } from './ponto'
 
@@ -51,10 +51,9 @@ interface Store {
 function loadStore(): Store {
   try {
     const raw = localStorage.getItem(LS_KEY)
-    if (raw) {
-      const p = JSON.parse(raw) as Store
-      return { settings: normalizeSettings(p.settings as Settings), punches: p.punches || [], marks: p.marks || [] }
-    }
+    // C2: o store guardado é validado e o inválido é descartado — um
+    // registro corrompido nunca mais trava a abertura do app.
+    if (raw) return sanitizeStore(JSON.parse(raw))
   } catch { /* ignora backup corrompido e começa zerado */ }
   return { settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] }
 }
@@ -503,13 +502,22 @@ function SlidersHorizontalIcon({ size = 22 }: { size?: number }) {
  * minutos em horas (80 min viram "01:20"), o que corrompia os dígitos na
  * tecla seguinte. Por isso digitar 800 virava 12:00, 848 virava 12:48 e
  * 720 virava 11:20; só 1200 (o exemplo do texto de ajuda) funcionava. */
-function RtlTimeField({ label, value, onChange, hint }: { label: string; value: number; onChange: (min: number) => void; hint?: string }) {
+function RtlTimeField({ label, value, onChange, hint, max = 1440 }: { label: string; value: number; onChange: (min: number) => void; hint?: string; max?: number }) {
   const [digits, setDigits] = useState(() => toDigits(value))
   const shown = fmtHHMM(rtlMinutes(digits))
   function apply(next: string) {
-    const d = next.replace(/\D/g, '').slice(-4)
+    let d = next.replace(/\D/g, '').slice(-4)
+    // m25: sem carry silencioso — o valor nunca passa do máximo (carga
+    // 24:00): digitar além disso trava no máximo em vez de virar 100:39
+    // e depois 0:39 ao recarregar.
+    if (rtlMinutes(d) > max) d = toDigits(max)
     setDigits(d)
     onChange(rtlMinutes(d))
+  }
+  function diffCount(a: string, b: string): number {
+    let n = 0
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) n++
+    return n
   }
   return (
     <div className="field">
@@ -521,6 +529,11 @@ function RtlTimeField({ label, value, onChange, hint }: { label: string; value: 
           const raw = e.target.value.replace(/\D/g, '')
           const prev = shown.replace(/\D/g, '')
           if (!raw) { apply(''); return }
+          // M16: colagem ou substituição por seleção — aplica o valor
+          // inteiro em vez do ramo de dígito único (colar 0848 sobre
+          // 12:00 selecionado virava 20:00).
+          const inputType = (e.nativeEvent as InputEvent).inputType
+          if (inputType === 'insertFromPaste' || inputType === 'insertReplacementText') { apply(raw); return }
           if (raw.length > prev.length + 1) { apply(raw); return } // colou um valor
           if (raw.length > prev.length) {
             // Tecla digitada: descobre qual dígito entrou e soma ao buffer.
@@ -535,15 +548,25 @@ function RtlTimeField({ label, value, onChange, hint }: { label: string; value: 
           }
           if (raw.length < prev.length) {
             if (prev.startsWith(raw)) {
-              // Apagou do fim: tira do buffer os dígitos apagados.
+              // Apagou do fim (m8): com o buffer cheio (4 dígitos) e um
+              // só backspace, tira o dígito das horas (8:48 → 0:48); com
+              // menos dígitos, tira o último dígito normalmente. Quando
+              // as horas já são 00, apaga do fim para não ficar parado.
               const n = prev.length - raw.length
-              apply(n >= digits.length ? '' : digits.slice(0, -n))
+              if (n === 1 && digits.length === 4 && digits.slice(0, 2) !== '00') {
+                apply(digits.slice(2))
+              } else {
+                apply(n >= digits.length ? '' : digits.slice(0, -n))
+              }
             } else {
               apply(raw) // selecionou tudo e digitou por cima
             }
             return
           }
-          // Mesmo tamanho, dígito trocado: trata como tecla nova.
+          // Mesmo tamanho: se mais de um dígito mudou, foi colagem ou
+          // substituição por seleção — aplica o valor inteiro (M16).
+          // Um dígito só: trata como tecla nova.
+          if (diffCount(raw, prev) > 1) { apply(raw); return }
           let added = raw.slice(-1)
           for (let i = 0; i < raw.length; i++) {
             if (raw[i] !== prev[i]) { added = raw[i]; break }
@@ -564,13 +587,17 @@ function Menu({ label, items }: { label: string; items: { label: string; onClick
     <div className="menu">
       <button className="iconbtn" aria-label={label} onClick={() => setOpen((o) => !o)}>⋯</button>
       {open && (
-        <div className="pop">
-          {items.map((it) => (
-            <button key={it.label} style={it.danger ? { color: 'var(--red)' } : undefined} onClick={() => { setOpen(false); it.onClick() }}>
-              {it.label}
-            </button>
-          ))}
-        </div>
+        <>
+          {/* m23: tocar fora fecha o menu (antes só o próprio botão fechava). */}
+          <div className="menubackdrop" onClick={() => setOpen(false)} />
+          <div className="pop">
+            {items.map((it) => (
+              <button key={it.label} style={it.danger ? { color: 'var(--red)' } : undefined} onClick={() => { setOpen(false); it.onClick() }}>
+                {it.label}
+              </button>
+            ))}
+          </div>
+        </>
       )}
     </div>
   )
@@ -597,11 +624,15 @@ function TopBar({ onAbout, onAjustes, onBackup, status }: { onAbout: () => void;
       <div className="menu">
         <button className="iconbtn menubtn" aria-label="Menu" onClick={() => setOpen((o) => !o)}><MenuIcon size={22} /></button>
         {open && (
-          <div className="pop">
-            <button onClick={() => { setOpen(false); onBackup() }}><DownloadIcon size={18} />Fazer backup</button>
-            <button onClick={() => { setOpen(false); onAjustes() }}><SlidersHorizontalIcon size={18} />Ajustes</button>
-            <button onClick={() => { setOpen(false); onAbout() }}>Sobre o Órbita</button>
-          </div>
+          <>
+            {/* m23: tocar fora fecha o menu (antes só o próprio botão fechava). */}
+            <div className="menubackdrop" onClick={() => setOpen(false)} />
+            <div className="pop">
+              <button onClick={() => { setOpen(false); onBackup() }}><DownloadIcon size={18} />Fazer backup</button>
+              <button onClick={() => { setOpen(false); onAjustes() }}><SlidersHorizontalIcon size={18} />Ajustes</button>
+              <button onClick={() => { setOpen(false); onAbout() }}>Sobre o Órbita</button>
+            </div>
+          </>
         )}
       </div>
     </div>
@@ -664,7 +695,7 @@ function PhotoSourceSheet({ onPick, onClose }: { onPick: (file: File) => void; o
 // ---------------------------------------------------------------------------
 // Sobre o Órbita + Política de Privacidade (LGPD)
 // ---------------------------------------------------------------------------
-const APP_VERSION = '1.0.25'
+const APP_VERSION = '1.0.26'
 
 function SobreScreen({ onOpenPrivacy, onBack }: { onOpenPrivacy: () => void; onBack: () => void }) {
   return (
@@ -811,6 +842,9 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   // até o usuário confirmar em "Concluir e começar a usar".
   const [review, setReview] = useState<Settings | null>(null)
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((p) => ({ ...p, [k]: v }))
+  // m13: guarda a carga de cada escala ao sair dela, para restaurar ao
+  // voltar — trocar de escala não descarta mais a carga personalizada.
+  const lastLoadRef = useRef<Partial<Record<Scale, { workdayMinutes: number; customLoad: boolean }>>>({})
   // Troca de escala (1.0.25): a carga passa a vir preenchida com o padrão
   // da nova escala (5x2 → 8:48, 6x1 → 7:20, 12x36 → 12:00, na data de hoje).
   // Antes, trocar de escala mantinha a carga da escala anterior (ex.: 5x2
@@ -819,15 +853,21 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
   // depois; ao digitar, ela vira personalizada (customLoad).
   function changeScale(v: Scale) {
     if (v === s.scale) return
+    lastLoadRef.current[s.scale] = { workdayMinutes: s.workdayMinutes, customLoad: !!s.customLoad }
     if (v === 'manual') { set('scale', v); return }
-    setS((p) => ({ ...p, scale: v, workdayMinutes: defaultLoadForScale(v, new Date()), customLoad: false }))
+    const saved = lastLoadRef.current[v]
+    if (saved) setS((p) => ({ ...p, scale: v, workdayMinutes: saved.workdayMinutes, customLoad: saved.customLoad }))
+    else setS((p) => ({ ...p, scale: v, workdayMinutes: defaultLoadForScale(v, new Date()), customLoad: false }))
   }
   const week = [...s.weeklyMinutes]
   const setWeek = (i: number, min: number) => { week[i] = min; set('weeklyMinutes', week) }
 
   // Aviso "voltar sem salvar" só quando houve alteração não salva:
   // entrar e voltar sem alterar nada volta direto, sem a caixa.
-  const dirty = JSON.stringify(s) !== JSON.stringify(settings)
+  // m14: compara com a versão normalizada das configurações — antes, a
+  // normalização da abertura (ex.: 528→504 na virada da EC 141) já
+  // deixava "dirty" como true sem o usuário tocar em nada.
+  const dirty = JSON.stringify(s) !== JSON.stringify(normalizeSettings(settings))
   function goBack() {
     if (dirty) setShowLeaveConfirm(true)
     else onBack?.()
@@ -850,19 +890,40 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
     // 6x1 e 12x36 precisam de um dia de referência para alternar trabalho/folga:
     // sem ele, todos os dias virariam dia de trabalho e a folga automática nunca apareceria.
     const anchor = (s.scale === '6x1' || s.scale === '12x36') && !s.anchorDate ? dateKey(new Date()) : s.anchorDate
-    const done = { ...s, companyName: s.companyName.trim(), anchorDate: anchor }
+    // m25: limites no salvamento (o campo RTL já limita na digitação) —
+    // carga até 24:00, intervalo e tolerância nunca negativos.
+    const done = {
+      ...s,
+      companyName: s.companyName.trim(),
+      anchorDate: anchor,
+      workdayMinutes: Math.min(1440, Math.max(0, s.workdayMinutes)),
+      weeklyMinutes: s.weeklyMinutes.map((n) => Math.min(1440, Math.max(0, n))),
+      breakMinutes: Math.max(0, s.breakMinutes),
+      toleranceMinutes: Math.max(0, s.toleranceMinutes),
+    }
     // Aviso quando a conta não fecha (1.0.24): o máximo trabalhado no dia
     // (saída − entrada − intervalo) tem de ser igual à carga — se não for,
     // todo dia de trabalho nasce com saldo (ex.: 06:00–18:00 com 1h de
     // intervalo e carga 12:00 dá no máximo 11:00, ou seja, -1:00 por dia).
     // Não bloqueia o salvamento: só avisa e deixa corrigir ou salvar assim mesmo.
+    // M18: avisa também quando o máximo é negativo (intervalo maior que a
+    // jornada, ou saída no dia seguinte — o formulário não tem essa opção).
+    // m11: na Manual, o aviso é por dia (não só pela maior carga semanal).
     const maxWorked = toMinutes(done.expectedOut) - toMinutes(done.expectedIn) - done.breakMinutes
-    const carga = done.scale === 'manual' ? Math.max(...done.weeklyMinutes) : done.workdayMinutes
-    if (carga > 0 && maxWorked >= 0 && maxWorked !== carga) {
-      setLoadWarn({
-        done,
-        text: `Com entrada ${done.expectedIn}, intervalo de ${done.breakMinutes} min e saída ${done.expectedOut}, o máximo trabalhado é ${fmtMinutes(maxWorked)}, mas a carga é ${fmtMinutes(carga)} — todo dia ficará ${fmtMinutes(maxWorked - carga)}.`,
-      })
+    const warnText = (cargaText: string) => maxWorked < 0
+      ? `Com entrada ${done.expectedIn}, intervalo de ${done.breakMinutes} min e saída ${done.expectedOut}, a conta não fecha: o intervalo é maior que a jornada, ou a saída é no dia seguinte e o formulário não tem essa opção.`
+      : `Com entrada ${done.expectedIn}, intervalo de ${done.breakMinutes} min e saída ${done.expectedOut}, o máximo trabalhado é ${fmtMinutes(maxWorked)}, mas ${cargaText}.`
+    if (done.scale === 'manual') {
+      const mismatches = ([1, 2, 3, 4, 5, 6, 0] as const)
+        .map((dow) => ({ dow, carga: done.weeklyMinutes[dow] ?? 0 }))
+        .filter((x) => x.carga > 0 && x.carga !== maxWorked)
+      if (mismatches.length > 0) {
+        const list = mismatches.map((x) => `${WEEKDAYS[x.dow]} ${fmtMinutes(x.carga)}`).join(' · ')
+        setLoadWarn({ done, text: warnText(`a carga difere nisso: ${list} — nesses dias o saldo nasce diferente de zero`) })
+        return
+      }
+    } else if (done.workdayMinutes > 0 && maxWorked !== done.workdayMinutes) {
+      setLoadWarn({ done, text: warnText(`a carga é ${fmtMinutes(done.workdayMinutes)} — todo dia ficará ${fmtMinutes(maxWorked - done.workdayMinutes)}`) })
       return
     }
     finishSave(done)
@@ -979,14 +1040,22 @@ function EmpresaScreen({ settings, onSave, firstRun, onBack }: { settings: Setti
         </div>
         <div className="field">
           <label>Intervalo (min)</label>
-          <input type="number" value={s.breakMinutes} onChange={(e) => set('breakMinutes', Number(e.target.value) || 0)} />
+          <input type="number" value={s.breakMinutes} onChange={(e) => set('breakMinutes', Math.max(0, Number(e.target.value) || 0))} />
         </div>
         <div className="field">
           <label>Tolerância (min)</label>
-          <input type="number" value={s.toleranceMinutes} onChange={(e) => set('toleranceMinutes', Number(e.target.value) || 0)} />
+          <input type="number" value={s.toleranceMinutes} onChange={(e) => set('toleranceMinutes', Math.max(0, Number(e.target.value) || 0))} />
         </div>
-        <p className="muted">Entrada prevista e intervalo geram as sugestões de batidas do dia. O saldo do dia é trabalhado menos a carga esperada; a tolerância fica registrada na configuração.</p>
-        <RtlTimeField label="Saldo inicial do banco de horas (H:MIN, use - para negativo)" value={Math.abs(s.initialBalanceMinutes)} onChange={(m) => set('initialBalanceMinutes', s.initialBalanceMinutes < 0 ? -m : m)} />
+        <p className="muted">Entrada prevista e intervalo geram as sugestões de batidas do dia. O saldo do dia é trabalhado menos a carga esperada; saldos dentro da tolerância contam como zero.</p>
+        <div className="field">
+          <label>Saldo inicial do banco de horas</label>
+          <div className="row">
+            <button type="button" className={`btn${s.initialBalanceMinutes >= 0 ? ' primary' : ''}`} style={{ flex: 1 }} onClick={() => set('initialBalanceMinutes', Math.abs(s.initialBalanceMinutes))}>+ Positivo</button>
+            <button type="button" className={`btn${s.initialBalanceMinutes < 0 ? ' primary' : ''}`} style={{ flex: 1 }} onClick={() => set('initialBalanceMinutes', -Math.abs(s.initialBalanceMinutes))}>− Negativo</button>
+          </div>
+          <div className="muted small">O saldo inicial entra no banco de horas. Use “Negativo” quando o banco começa devendo.</div>
+        </div>
+        <RtlTimeField label="Valor do saldo inicial (H:MIN)" value={Math.abs(s.initialBalanceMinutes)} max={5999} onChange={(m) => set('initialBalanceMinutes', s.initialBalanceMinutes < 0 ? -m : m)} />
         <div className="field">
           <label>Contagem começa em (opcional)</label>
           <div className="row">
@@ -1255,7 +1324,7 @@ function RestoredScreen({ summary, onDone }: { summary: RestoredSummary; onDone:
 const TAGS = ['Plantão', 'Extra', 'Banco de horas', 'Ajuste', 'Outro']
 
 function NovoRegistro({
-  initial, editing, initialTab, onCancel, onSave, onSaveMark,
+  initial, editing, initialTab, onCancel, onSave, onSaveMark, findMarkOnDate, onRemoveMark, countPunchesOnDate,
 }: {
   settings: Settings
   initial: { date: string; time: string; type: PunchType }
@@ -1264,6 +1333,12 @@ function NovoRegistro({
   onCancel: () => void
   onSave: (p: Punch) => void
   onSaveMark: (m: DayMark) => void
+  /** Marca existente numa data (para o botão "Remover marcação"). */
+  findMarkOnDate: (date: string) => DayMark | null
+  /** Remove a marcação de uma data e fecha o formulário. */
+  onRemoveMark: (date: string) => void
+  /** Quantas batidas há numa data (para o aviso ao marcar dia com batidas). */
+  countPunchesOnDate: (date: string) => number
 }) {
   const [tab, setTab] = useState<'trabalho' | MarkKind>(initialTab || 'trabalho')
   const [date] = useState(editing?.date || initial.date)
@@ -1285,14 +1360,31 @@ function NovoRegistro({
   const [showTagInfo, setShowTagInfo] = useState(false)
   const [viewPhoto, setViewPhoto] = useState(false)
   const [showPhotoSheet, setShowPhotoSheet] = useState(false)
+  // m21: o formulário avisa antes de descartar o que foi preenchido —
+  // seta, botão voltar do Android e "Cancelar" pedem confirmação quando
+  // há alteração não salva (mesmo padrão de EmpresaScreen).
+  const [markDirty, setMarkDirty] = useState(false)
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false)
+  const dirty = tab === 'trabalho'
+    ? time !== (editing?.time || initial.time) || type !== (editing?.type || initial.type) || nextDay
+      || tag !== (editing?.tag || '') || location !== (editing?.location || '')
+      || note !== (editing?.note || '') || photo !== editing?.photo
+      || (coords?.lat ?? null) !== (editing?.lat ?? null) || (coords?.lng ?? null) !== (editing?.lng ?? null)
+    : markDirty
+  function requestCancel() {
+    if (dirty) setShowLeaveConfirm(true)
+    else onCancel()
+  }
   // Botão voltar do Android: fecha o visualizador de foto e a janela de
   // origem da foto antes de fechar o formulário (o App fecha o formulário
   // quando este manipulador devolve false).
   useEffect(() => registerAndroidBackHandler(() => {
+    if (showLeaveConfirm) { setShowLeaveConfirm(false); return true }
     if (viewPhoto) { setViewPhoto(false); return true }
     if (showPhotoSheet) { setShowPhotoSheet(false); return true }
+    if (dirty) { setShowLeaveConfirm(true); return true }
     return false
-  }), [viewPhoto, showPhotoSheet])
+  }), [viewPhoto, showPhotoSheet, dirty, showLeaveConfirm])
   // Seletor de hora nativo: o horário era só uma <div> sem clique e o botão
   // do relógio só colocava o horário atual — no WebView do Capacitor (APK)
   // isso não abria nada, enquanto na plataforma o campo abria o relógio.
@@ -1381,10 +1473,20 @@ function NovoRegistro({
   return (
     <div className="app">
       <div className="topbar">
-        <button className="iconbtn" aria-label="Voltar" onClick={onCancel}><ArrowLeftIcon size={20} /></button>
+        <button className="iconbtn" aria-label="Voltar" onClick={requestCancel}><ArrowLeftIcon size={20} /></button>
         <h1>{editing ? 'Editar batida' : 'Novo registro'}</h1>
         <span style={{ width: 44 }} />
       </div>
+      {showLeaveConfirm && (
+        <div className="sheet center" role="dialog" aria-label="Voltar sem salvar">
+          <div className="sheetcard">
+            <h3 style={{ margin: '0 0 8px' }}>Tem certeza que deseja voltar sem salvar?</h3>
+            <p className="muted">Todas as alterações serão perdidas.</p>
+            <button className="btn danger block" onClick={() => { setShowLeaveConfirm(false); onCancel() }}>Sim, voltar sem salvar</button>
+            <button className="btn primary block" onClick={() => setShowLeaveConfirm(false)}>Não, continuar editando</button>
+          </div>
+        </div>
+      )}
 
       <div className="pills" style={{ padding: '0 16px 12px' }}>
         <button className={`pill${tab === 'trabalho' ? ' active' : ''}`} onClick={() => setTab('trabalho')}>Trabalho</button>
@@ -1466,24 +1568,49 @@ function NovoRegistro({
             <div className="muted small" style={{ textAlign: 'right' }}>{note.length}/200</div>
           </div>
           <div className="row">
-            <button className="btn" style={{ flex: 1 }} onClick={onCancel}>Cancelar</button>
+            <button className="btn" style={{ flex: 1 }} onClick={requestCancel}>Cancelar</button>
             <button className="btn primary" style={{ flex: 1 }} onClick={submit}>{editing ? 'Salvar' : 'Adicionar'}</button>
           </div>
         </div>
       ) : (
-        <MarkForm kind={tab} date={date} onCancel={onCancel} onSave={onSaveMark} />
+        <MarkForm kind={tab} date={date} onCancel={requestCancel} onSave={onSaveMark} findMarkOnDate={findMarkOnDate} onRemoveMark={onRemoveMark} countPunchesOnDate={countPunchesOnDate} onDirtyChange={setMarkDirty} />
       )}
     </div>
   )
 }
 
 // Marcação de dia inteiro (falta, atestado, folga, férias, feriado)
-function MarkForm({ kind, date, onCancel, onSave }: { kind: MarkKind; date: string; onCancel: () => void; onSave: (m: DayMark) => void }) {
+function MarkForm({ kind, date, onCancel, onSave, findMarkOnDate, onRemoveMark, countPunchesOnDate, onDirtyChange }: {
+  kind: MarkKind
+  date: string
+  onCancel: () => void
+  onSave: (m: DayMark) => void
+  findMarkOnDate: (date: string) => DayMark | null
+  onRemoveMark: (date: string) => void
+  countPunchesOnDate: (date: string) => number
+  onDirtyChange?: (dirty: boolean) => void
+}) {
   const [note, setNote] = useState('')
   const [d, setD] = useState(date)
+  const [error, setError] = useState('')
+  // Confirmações: 'mark' = marcar um dia que já tem batidas (M2);
+  // 'remove' = remover a marcação do dia (C4).
+  const [confirm, setConfirm] = useState<'mark' | 'remove' | null>(null)
+  const existingMark = findMarkOnDate(d)
+  const punchCount = countPunchesOnDate(d)
+  // m21: avisa o formulário quando há algo digitado (para o aviso de
+  // voltar sem salvar do NovoRegistro).
+  useEffect(() => { onDirtyChange?.(note !== '' || d !== date) }, [note, d, date, onDirtyChange])
+  function save() {
+    // m15: data vazia não cria marca órfã (date:'').
+    if (!d || Number.isNaN(parseDateKey(d).getTime())) { setError('Escolha a data da marcação.'); return }
+    // M2: marcar um dia que já tem batidas zera o trabalhado — avisa antes.
+    if (punchCount > 0 && !existingMark) { setConfirm('mark'); return }
+    onSave({ date: d, kind, note: note || undefined })
+  }
   return (
     <div className="card">
-      <h3 style={{ marginTop: 0 }}>{MARK_LABEL[kind]} — {fmtLongDate(d)}</h3>
+      <h3 style={{ marginTop: 0 }}>{MARK_LABEL[kind]} — {d ? fmtLongDate(d) : 'sem data'}</h3>
       <div className="field">
         <label>Data</label>
         <input type="date" value={d} onChange={(e) => setD(e.target.value)} />
@@ -1492,10 +1619,34 @@ function MarkForm({ kind, date, onCancel, onSave }: { kind: MarkKind; date: stri
         <label>Observação (opcional)</label>
         <textarea value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder="Observação" />
       </div>
+      {error && <p className="warn">{error}</p>}
       <div className="row">
         <button className="btn" style={{ flex: 1 }} onClick={onCancel}>Cancelar</button>
-        <button className="btn primary" style={{ flex: 1 }} onClick={() => onSave({ date: d, kind, note: note || undefined })}>Salvar marcação</button>
+        <button className="btn primary" style={{ flex: 1 }} onClick={save}>Salvar marcação</button>
       </div>
+      {existingMark && (
+        <button className="btn danger block" style={{ marginTop: 8 }} onClick={() => setConfirm('remove')}>Remover marcação</button>
+      )}
+      {confirm === 'mark' && (
+        <div className="sheet center" role="dialog" aria-label="Marcar dia com batidas">
+          <div className="sheetcard">
+            <h3 style={{ margin: '0 0 8px' }}>Este dia já tem {punchCount} batida(s)</h3>
+            <p className="muted">Marcar como {MARK_LABEL[kind]} vai zerar o trabalhado deste dia. Continuar mesmo assim?</p>
+            <button className="btn danger block" onClick={() => { setConfirm(null); onSave({ date: d, kind, note: note || undefined }) }}>Sim, marcar mesmo assim</button>
+            <button className="btn primary block" onClick={() => setConfirm(null)}>Não, voltar</button>
+          </div>
+        </div>
+      )}
+      {confirm === 'remove' && existingMark && (
+        <div className="sheet center" role="dialog" aria-label="Remover marcação">
+          <div className="sheetcard">
+            <h3 style={{ margin: '0 0 8px' }}>Remover a marcação deste dia?</h3>
+            <p className="muted">O dia volta a contar as batidas normalmente.</p>
+            <button className="btn danger block" onClick={() => { setConfirm(null); onRemoveMark(d) }}>Sim, remover</button>
+            <button className="btn primary block" onClick={() => setConfirm(null)}>Não, manter</button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -1504,7 +1655,7 @@ function MarkForm({ kind, date, onCancel, onSave }: { kind: MarkKind; date: stri
 // Tela Hoje
 // ---------------------------------------------------------------------------
 function HojeScreen({
-  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onEditPunch, onRemovePhoto, onAttachPhoto, onSaveSettings,
+  store, viewedKey, onViewedKeyChange, onDeletePunch, onOpenForm, onEditPunch, onRemovePhoto, onAttachPhoto, onSaveSettings, onRemoveMark,
 }: {
   store: Store
   /** Dia que a tela Hoje está mostrando — controlado pelo App, não pela tela:
@@ -1518,6 +1669,8 @@ function HojeScreen({
   onRemovePhoto: (id: string) => void
   onAttachPhoto: (id: string, photo: string) => void
   onSaveSettings: (s: Settings) => void
+  /** Remove a marcação do dia exibido (C4). */
+  onRemoveMark: (date: string) => void
 }) {
   const { settings, punches, marks } = store
   const [now, setNow] = useState(new Date())
@@ -1536,7 +1689,14 @@ function HojeScreen({
   // Hoje: o período em aberto conta até o horário atual (entrada 05:24 às
   // 07:57 = 2:33 trabalhados). Em outros dias, o período aberto soma 0.
   // Dia antes do início da contagem: sem contagem ao vivo, carga 0 e saldo 0.
-  const calc = calcDay(dayPunches, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount)
+  // O cálculo considera o pareamento da meia-noite (C1).
+  const calc = calcDayForDate(punches, viewedKey, expected, settings.toleranceMinutes, mark, isToday && !beforeCount ? now.getHours() * 60 + now.getMinutes() : undefined, beforeCount)
+  // Dias passados mostram o saldo CONTADO (M5/M7): período aberto vale 0
+  // até fechar (C3) e dia sem batida debita a carga (falta implícita).
+  // O dia de hoje mostra o saldo ao vivo.
+  const counted = !isToday && !beforeCount ? countedDay(punches, viewedKey, settings, now, mark) : null
+  const dayBalance = counted ? counted.balance : calc.balance
+  const dayOvertime = counted ? counted.overtime : calc.overtime
   const nextType = nextPunchType(dayPunches)
   /** Batida que o usuário pediu para apagar: abre o diálogo de confirmação
    * "Tem certeza que deseja apagar essa batida?" (1.0.22). Antes era em
@@ -1544,6 +1704,8 @@ function HojeScreen({
   const [deleteTarget, setDeleteTarget] = useState<Punch | null>(null)
   const [viewPhoto, setViewPhoto] = useState<Punch | null>(null)
   const [attachTarget, setAttachTarget] = useState<string | null>(null)
+  /** Confirmação para remover a marcação do dia (C4). */
+  const [confirmRemoveMark, setConfirmRemoveMark] = useState(false)
 
   /** Aviso único da carga 12x36 (1.0.24): com carga 12:00 e intervalo de
    * 60 min, o máximo trabalhado é 11:00 e todo plantão fica -1:00. A carga
@@ -1553,7 +1715,9 @@ function HojeScreen({
     try { return localStorage.getItem(CARGA_NOTICE_KEY) === '1' } catch { return false }
   })
   const maxWorkedCarga = toMinutes(settings.expectedOut) - toMinutes(settings.expectedIn) - settings.breakMinutes
-  const showCargaNotice = !cargaNoticeDismissed && settings.scale === '12x36' && settings.workdayMinutes === 720 && settings.breakMinutes === 60 && maxWorkedCarga === 660
+  // m12: o aviso vale para qualquer déficit da 12x36 (não só o caso exato
+  // 12:00/60 min/11:00) — o botão ajusta para o máximo trabalhado real.
+  const showCargaNotice = !cargaNoticeDismissed && settings.scale === '12x36' && settings.workdayMinutes > 0 && maxWorkedCarga >= 0 && maxWorkedCarga !== settings.workdayMinutes
   function dismissCargaNotice() {
     try { localStorage.setItem(CARGA_NOTICE_KEY, '1') } catch { /* ignora */ }
     setCargaNoticeDismissed(true)
@@ -1564,33 +1728,23 @@ function HojeScreen({
   // outra volta (o App volta de aba/tela quando este manipulador devolve
   // false).
   useEffect(() => registerAndroidBackHandler(() => {
+    if (confirmRemoveMark) { setConfirmRemoveMark(false); return true }
     if (deleteTarget) { setDeleteTarget(null); return true }
     if (viewPhoto) { setViewPhoto(null); return true }
     if (attachTarget) { setAttachTarget(null); return true }
     return false
-  }), [viewPhoto, attachTarget, deleteTarget])
+  }), [viewPhoto, attachTarget, deleteTarget, confirmRemoveMark])
 
-  // Banco de horas: saldo inicial + saldos dos dias de trabalho já fechados.
-  // Dias de folga (carga 0) e períodos ainda em andamento não entram no banco —
-  // é por isso que um dia de folga com entrada registrada mostra saldo do dia
-  // positivo, mas o saldo total continua 0:00.
+  // Banco de horas (M5/M7): saldo inicial + soma dos saldos contados de
+  // "Contagem começa em" (ou do registro mais antigo) até hoje — a mesma
+  // regra do mês e do relatório: dia sem batida debita a carga, trabalho
+  // em folga soma como extra, período aberto vale 0 até fechar.
   const bank = useMemo(() => {
-    let total = settings.initialBalanceMinutes
-    const seen = new Set<string>()
-    for (const p of punches) seen.add(p.date)
-    for (const key of seen) {
-      const d = parseDateKey(key)
-      if (diffDays(d, now) > 0 || !countsForBalance(d, settings)) continue
-      const exp = expectedMinutes(d, settings)
-      if (exp === 0) continue // folga: não entra no banco
-      const m = marks.find((x) => x.date === key)
-      if (m && m.kind !== 'falta') continue
-      const c = calcDay(punches.filter((p) => p.date === key), exp, settings.toleranceMinutes, m)
-      if (!c.complete) continue // período em andamento: não entra no banco ainda
-      total += c.balance
-    }
-    return total
-  }, [punches, marks, settings, now])
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const from = bankStartDate(punches, marks, settings)
+    return settings.initialBalanceMinutes + sumRange(punches, marks, settings, from, today, today).balance
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [punches, marks, settings, dateKey(now)])
 
   const subParts = [`Carga esperada hoje: ${fmtMinutes(expected)}`]
   if (beforeCount && settings.countFrom) {
@@ -1614,7 +1768,7 @@ function HojeScreen({
         <div className="card notice" role="note">
           <b>Sua carga horária não fecha</b>
           <p className="muted">Com entrada {settings.expectedIn}, intervalo de {settings.breakMinutes} min e saída {settings.expectedOut}, o máximo trabalhado é {fmtMinutes(maxWorkedCarga)} — mas a carga é {fmtMinutes(settings.workdayMinutes)}, então todo plantão fica {fmtMinutes(maxWorkedCarga - settings.workdayMinutes)}. Na escala 12x36, o intervalo fica dentro das 12h do plantão.</p>
-          <button className="btn primary block" style={{ textAlign: 'center' }} onClick={() => { onSaveSettings({ ...settings, workdayMinutes: 660 }); dismissCargaNotice() }}>Ajustar carga para 11:00</button>
+          <button className="btn primary block" style={{ textAlign: 'center' }} onClick={() => { onSaveSettings({ ...settings, workdayMinutes: maxWorkedCarga, customLoad: true }); dismissCargaNotice() }}>Ajustar carga para {fmtMinutes(maxWorkedCarga)}</button>
           <button className="btn block" style={{ textAlign: 'center' }} onClick={dismissCargaNotice}>Dispensar</button>
         </div>
       )}
@@ -1631,14 +1785,26 @@ function HojeScreen({
         {calc.invalidSequence && (
           <p className="warn">Sequência de batidas fora do padrão. Corrija as batidas para o dia voltar a contar.</p>
         )}
-        {mark && <p className="muted">Dia marcado como {MARK_LABEL[mark.kind]}.</p>}
+        {mark && (
+          <p className="muted">Dia marcado como {MARK_LABEL[mark.kind]}. <button className="linkbtn" type="button" onClick={() => setConfirmRemoveMark(true)}>Remover marcação</button></p>
+        )}
+        {confirmRemoveMark && mark && (
+          <div className="sheet center" role="dialog" aria-label="Remover marcação">
+            <div className="sheetcard">
+              <h3 style={{ margin: '0 0 8px' }}>Remover a marcação deste dia?</h3>
+              <p className="muted">O dia volta a contar as batidas normalmente.</p>
+              <button className="btn danger block" onClick={() => { onRemoveMark(viewedKey); setConfirmRemoveMark(false) }}>Sim, remover</button>
+              <button className="btn primary block" onClick={() => setConfirmRemoveMark(false)}>Não, manter</button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="tiles">
         <div className="tile"><div className="label">Trabalhado</div><div className="value">{fmtMinutes(calc.worked)}</div></div>
-        <div className="tile"><div className="label">Saldo do dia</div><div className={`value${calc.balance < 0 ? ' red' : calc.balance > 0 ? ' green' : ''}`}>{calc.balance > 0 ? `+${fmtMinutes(calc.balance)}` : fmtMinutes(calc.balance)}</div></div>
+        <div className="tile"><div className="label">Saldo do dia</div><div className={`value${dayBalance < 0 ? ' red' : dayBalance > 0 ? ' green' : ''}`}>{dayBalance > 0 ? `+${fmtMinutes(dayBalance)}` : fmtMinutes(dayBalance)}</div></div>
         <div className="tile"><div className="label">Saldo total</div><div className={`value${bank < 0 ? ' red' : bank > 0 ? ' green' : ''}`}>{fmtMinutes(bank)}</div></div>
-        <div className="tile"><div className="label">Horas extras</div><div className="value">{fmtMinutes(calc.overtime)}</div></div>
+        <div className="tile"><div className="label">Horas extras</div><div className="value">{fmtMinutes(dayOvertime)}</div></div>
       </div>
       <p className="center muted">{subParts.join(' · ')}</p>
 
@@ -1711,7 +1877,10 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
   const { settings, punches, marks } = store
   const today = new Date()
   const [ym, setYm] = useState({ y: today.getFullYear(), m: today.getMonth() })
-  const touchX = useRef<number | null>(null)
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  // m16: depois de um deslize, o toque que o iniciou não abre o dia.
+  const suppressClickRef = useRef(false)
+  const swipeTimerRef = useRef<number | null>(null)
 
   const first = new Date(ym.y, ym.m, 1)
   const daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate()
@@ -1719,38 +1888,38 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
   const cells: (Date | null)[] = [...Array<null>(startDow).fill(null)]
   for (let d = 1; d <= daysInMonth; d++) cells.push(new Date(ym.y, ym.m, d))
 
-  let monthWorked = 0
-  let monthBalance = 0
-  let monthOvertime = 0
-  for (let d = 1; d <= daysInMonth; d++) {
-    const dt = new Date(ym.y, ym.m, d)
-    const key = dateKey(dt)
-    // Dias futuros ainda não aconteceram: não entram nos totais do mês
-    // (senão o saldo do mês ficaria negativo por dias que nem chegaram).
-    if (diffDays(dt, today) > 0) continue
-    if (!countsForBalance(dt, settings)) continue
-    const exp = expectedMinutes(dt, settings)
-    const mark = marks.find((x) => x.date === key)
-    if (mark && mark.kind !== 'falta') continue
-    const c = calcDay(punches.filter((p) => p.date === key), exp, settings.toleranceMinutes, mark)
-    monthWorked += c.worked
-    monthBalance += c.balance
-    monthOvertime += c.overtime
-  }
+  // Totais do mês (M5/M7): a mesma regra do banco de horas e do relatório.
+  const monthStart = new Date(ym.y, ym.m, 1)
+  const monthEnd = new Date(ym.y, ym.m, daysInMonth)
+  const todayDay = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  const monthTotals = sumRange(punches, marks, settings, monthStart, monthEnd < todayDay ? monthEnd : todayDay, todayDay)
+  const monthWorked = monthTotals.worked
+  const monthBalance = monthTotals.balance
+  const monthOvertime = monthTotals.overtime
   // "Dezembro 2026" — capitaliza só o mês (capitalize no CSS geraria "Dezembro De 2026").
   const monthName = `${first.toLocaleDateString('pt-BR', { month: 'long' }).replace(/^\w/, (c) => c.toUpperCase())} ${ym.y}`
 
   return (
     <div
-      onTouchStart={(e) => { touchX.current = e.touches[0].clientX }}
+      onTouchStart={(e) => { touchStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY }; suppressClickRef.current = false }}
       onTouchEnd={(e) => {
-        if (touchX.current === null) return
-        const dx = e.changedTouches[0].clientX - touchX.current
-        if (Math.abs(dx) > 56) setYm((p) => {
-          const d = new Date(p.y, p.m + (dx < 0 ? 1 : -1), 1)
-          return { y: d.getFullYear(), m: d.getMonth() }
-        })
-        touchX.current = null
+        const start = touchStart.current
+        touchStart.current = null
+        if (!start) return
+        const dx = e.changedTouches[0].clientX - start.x
+        const dy = e.changedTouches[0].clientY - start.y
+        // m16: o deslize tem de ser mais horizontal que vertical — rolagem
+        // com deriva para o lado não troca mais o mês sem querer. Depois
+        // do deslize, o toque não abre o dia.
+        if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy)) {
+          suppressClickRef.current = true
+          if (swipeTimerRef.current) window.clearTimeout(swipeTimerRef.current)
+          swipeTimerRef.current = window.setTimeout(() => { suppressClickRef.current = false }, 300)
+          setYm((p) => {
+            const d = new Date(p.y, p.m + (dx < 0 ? 1 : -1), 1)
+            return { y: d.getFullYear(), m: d.getMonth() }
+          })
+        }
       }}
     >
       <div className="row between" style={{ margin: '0 16px 4px' }}>
@@ -1774,15 +1943,15 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
           // classe .before), só para conferir as folgas da escala. Não conta
           // nada: dot continua 'nenhuma' e o calc já zera antes da contagem.
           const beforeCount = isBeforeCountStart(key, settings)
-          const dot = beforeCount ? 'nenhuma' : dotColor(dt, today, settings, dayP, mark)
-          const calc = calcDay(dayP, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount)
+          const dot = beforeCount ? 'nenhuma' : dotColor(dt, today, settings, punches, mark)
+          const calc = calcDayForDate(punches, key, expectedMinutes(dt, settings), settings.toleranceMinutes, mark, undefined, beforeCount)
           const todayAbonado = isToday && mark && mark.kind !== 'falta' && !beforeCount
           // Folga automática sem batida: só o selo "Folga" — inclusive nos
           // dias antes da contagem (apagado). Com batida, mostra o
           // trabalhado e a bolinha, como na plataforma.
           const showFolgaBadge = folga && !mark && dayP.length === 0
           return (
-            <button key={key} className={`daycell${isToday && !todayAbonado ? ' today' : ''}${todayAbonado ? ' todayAbonado' : ''}${beforeCount ? ' before' : ''}`} onClick={() => onOpenDay(key)}>
+            <button key={key} className={`daycell${isToday && !todayAbonado ? ' today' : ''}${todayAbonado ? ' todayAbonado' : ''}${beforeCount ? ' before' : ''}`} onClick={() => { if (suppressClickRef.current) return; onOpenDay(key) }}>
               <span>{dt.getDate()}</span>
               {showFolgaBadge ? (
                 <span className="folga"><BedIcon size={11} /> Folga</span>
@@ -1805,7 +1974,8 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
         <div className="tile"><div className="label">Extras no mês</div><div className="value">{fmtMinutes(monthOvertime)}</div></div>
       </div>
       <p className="muted small" style={{ margin: '0 16px' }}>
-        Legenda: ponto verde = dia com saldo positivo ou zerado; vermelho = saldo negativo, falta ou batidas fora do padrão;
+        Legenda: ponto verde = dia registrado corretamente, mesmo com saldo negativo (o saldo negativo é débito, não erro);
+        vermelho = sequência inválida, período aberto em dia passado, falta ou falta de batida;
         preto = dia ainda sem batida; roxo = dia abonado (atestado, folga, férias ou feriado);
         “Folga” com ícone de cama = folga automática da escala, conforme a carga horária configurada — não conta como falta nem entra no saldo.
         Dias apagados, sem bolinha = antes do início da contagem (Contagem começa em), com carga 0 e fora do saldo.
@@ -1817,49 +1987,77 @@ function CalendarioScreen({ store, onOpenDay }: { store: Store; onOpenDay: (date
 // ---------------------------------------------------------------------------
 // Relatório (espelho do mês + gráfico + CSV/Excel)
 // ---------------------------------------------------------------------------
+/** Escapa um valor para o CSV (separador ;): envolve em aspas quando tem
+ * ;, aspas ou quebra de linha, e dobra as aspas (m20). */
+function csvCell(v: string | number): string {
+  const s = String(v)
+  return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+}
+
+/** Exporta o relatório do mês em Excel (m20): sempre 3 abas (Batidas,
+ * Marcações, Resumo) e nome datado — o mesmo no Relatório e em Ajustes.
+ * A "Carga prevista" da aba Batidas é 0 antes do início da contagem. */
+function exportReportExcel(store: Store, ym: { y: number; m: number }) {
+  const { settings, punches, marks } = store
+  const today = new Date()
+  const daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate()
+  const batidas = punches.map((p) => ({
+    Data: p.date, 'Dia da semana': WEEKDAYS[parseDateKey(p.date).getDay()],
+    'Tipo de batida': PUNCH_LABEL[p.type], Hora: p.time,
+    'Carga prevista': fmtMinutes(isBeforeCountStart(p.date, settings) ? 0 : expectedMinutes(parseDateKey(p.date), settings)),
+    Tag: p.tag || '', Localização: p.location || '', Descrição: p.note || '',
+  }))
+  const marcacoes = marks.map((m) => ({ Data: m.date, Marcação: MARK_LABEL[m.kind], Observação: m.note || '' }))
+  const resumo: { Data: string; 'Dia da semana': string; Trabalhado: string; 'Carga prevista': string; 'Saldo do dia': string; Marcação: string }[] = []
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dt = new Date(ym.y, ym.m, d)
+    const key = dateKey(dt)
+    const mark = marks.find((x) => x.date === key)
+    const c = countedDay(punches, key, settings, today, mark)
+    resumo.push({
+      Data: key, 'Dia da semana': WEEKDAYS[dt.getDay()],
+      Trabalhado: fmtMinutes(c.worked), 'Carga prevista': fmtMinutes(c.expected),
+      'Saldo do dia': fmtMinutes(c.balance), Marcação: isBeforeCountStart(key, settings) ? 'Fora da contagem' : mark ? MARK_LABEL[mark.kind] : '',
+    })
+  }
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(batidas), 'Batidas')
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(marcacoes), 'Marcações')
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumo), 'Resumo')
+  XLSX.writeFile(wb, `orbita-relatorio-${ym.y}-${pad(ym.m + 1)}.xlsx`)
+}
+
 function RelatorioScreen({ store }: { store: Store }) {
   const { settings, punches, marks } = store
   const today = new Date()
   const [ym, setYm] = useState({ y: today.getFullYear(), m: today.getMonth() })
   const daysInMonth = new Date(ym.y, ym.m + 1, 0).getDate()
   const rows: { key: string; label: string; worked: number; balance: number; expected: number; mark: DayMark | undefined; punches: Punch[]; before: boolean }[] = []
-  let totWorked = 0, totBalance = 0, totOver = 0
   let daysWorked = 0, daysFolga = 0
   for (let d = 1; d <= daysInMonth; d++) {
     const dt = new Date(ym.y, ym.m, d)
     const key = dateKey(dt)
     const mark = marks.find((x) => x.date === key)
     const dayP = punches.filter((p) => p.date === key)
-    if (!countsForBalance(dt, settings)) { rows.push({ key, label: fmtShortDate(key), worked: 0, balance: 0, expected: 0, mark, punches: dayP, before: true }); continue }
-    // Dia futuro: aparece na lista com 0:00, mas não entra nos totais.
-    if (diffDays(dt, today) > 0) { rows.push({ key, label: fmtShortDate(key), worked: 0, balance: 0, expected: 0, mark, punches: dayP, before: false }); continue }
-    const exp = expectedMinutes(dt, settings)
-    if (exp === 0) daysFolga++
-    const c = calcDay(dayP, exp, settings.toleranceMinutes, mark)
-    if (!(mark && mark.kind !== 'falta')) { totWorked += c.worked; totBalance += c.balance; totOver += c.overtime }
+    const before = isBeforeCountStart(key, settings)
+    // Linhas com o saldo CONTADO (M5/M7): o mesmo que entra nos totais.
+    const c = countedDay(punches, key, settings, today, mark)
+    if (!before && diffDays(dt, today) <= 0 && c.expected === 0) daysFolga++
     if (dayP.length > 0) daysWorked++
-    rows.push({ key, label: fmtShortDate(key), worked: c.worked, balance: c.balance, expected: exp, mark, punches: dayP, before: false })
+    rows.push({ key, label: fmtShortDate(key), worked: c.worked, balance: c.balance, expected: c.expected, mark, punches: dayP, before })
   }
+  // Totais (M5/M7): a mesma regra do banco de horas e do mês.
+  const monthStart = new Date(ym.y, ym.m, 1)
+  const monthEnd = new Date(ym.y, ym.m, daysInMonth)
+  const todayDay = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  const totals = sumRange(punches, marks, settings, monthStart, monthEnd < todayDay ? monthEnd : todayDay, todayDay)
+  const totWorked = totals.worked
+  const totBalance = totals.balance
+  const totOver = totals.overtime
   const maxWorked = Math.max(60, ...rows.map((r) => r.worked))
 
   function exportExcel() {
-    const batidas = punches.map((p) => ({
-      Data: p.date, 'Dia da semana': WEEKDAYS[parseDateKey(p.date).getDay()],
-      'Tipo de batida': PUNCH_LABEL[p.type], Hora: p.time,
-      'Carga prevista': fmtMinutes(expectedMinutes(parseDateKey(p.date), settings)),
-      Tag: p.tag || '', Localização: p.location || '', Descrição: p.note || '',
-    }))
-    const marcacoes = marks.map((m) => ({ Data: m.date, Marcação: MARK_LABEL[m.kind], Observação: m.note || '' }))
-    const resumo = rows.map((r) => ({
-      Data: r.key, 'Dia da semana': WEEKDAYS[parseDateKey(r.key).getDay()],
-      Trabalhado: fmtMinutes(r.worked), 'Carga prevista': fmtMinutes(r.expected),
-      'Saldo do dia': fmtMinutes(r.balance), Marcação: r.before ? 'Fora da contagem' : r.mark ? MARK_LABEL[r.mark.kind] : '',
-    }))
-    const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(batidas), 'Batidas')
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(marcacoes), 'Marcações')
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumo), 'Resumo')
-    XLSX.writeFile(wb, `orbita-relatorio-${ym.y}-${pad(ym.m + 1)}.xlsx`)
+    exportReportExcel(store, ym)
   }
 
   function exportCsv() {
@@ -1868,7 +2066,7 @@ function RelatorioScreen({ store }: { store: Store }) {
       r.key, WEEKDAYS[parseDateKey(r.key).getDay()], fmtMinutes(r.worked), fmtMinutes(r.expected),
       fmtMinutes(r.balance), r.before ? 'Fora da contagem' : r.mark ? MARK_LABEL[r.mark.kind] : '',
       r.punches.map((p) => `${p.time} ${PUNCH_LABEL[p.type]}`).join(' | '),
-    ].join(';')).join('\n')
+    ].map(csvCell).join(';')).join('\n')
     download(`orbita-relatorio-${ym.y}-${pad(ym.m + 1)}.csv`, `\uFEFF${head}${body}`, 'text/csv;charset=utf-8')
   }
 
@@ -1926,7 +2124,7 @@ function RelatorioScreen({ store }: { store: Store }) {
 // Ajustes — só 3 botões, em cartões com ícone, como na plataforma
 // ---------------------------------------------------------------------------
 function AjustesScreen({
-  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout, onPanelChange, onBack,
+  store, onEditSettings, onClearAll, onExportJson, onImportJson, onExportExcel, onAbout, onBack,
   onBuildBackupText, onApplyBackupText, onSettingsChange, onBackupDone, onAutoBackupCheck, requestedPanel, onRequestedPanelConsumed,
 }: {
   store: Store
@@ -1936,7 +2134,6 @@ function AjustesScreen({
   onImportJson: (file: File) => void
   onExportExcel: () => void
   onAbout: () => void
-  onPanelChange?: (panel: 'none' | 'backup' | 'apagar' | 'tutorial') => void
   onBack: () => void
   /** Monta o texto do backup JSON (mesmo do export local). */
   onBuildBackupText: () => Promise<string>
@@ -1977,12 +2174,6 @@ function AjustesScreen({
   // Popup "Backup interno": mostra o conteúdo da antiga seção "Backup dos
   // dados" (exportar/importar JSON) sem ocupar a tela principal do Backup.
   const [showLocalBackup, setShowLocalBackup] = useState(false)
-  // Avisa o App quando um painel abre/fecha: com painel aberto (Backup,
-  // Apagar ou tutorial), o App esconde a barra superior global e a navegação
-  // inferior, e o painel vira tela sozinha — uma só barra no topo, como
-  // Sobre e Configurar carga horária. Sem isso, duas barras sticky se
-  // sobrepunham ao rolar e cortavam o botão, como no vídeo do usuário.
-  useEffect(() => { onPanelChange?.(panel) }, [panel, onPanelChange])
 
   // O App pediu para abrir um painel (ex.: o lembrete "Ir ao backup"):
   // abre e avisa que o pedido foi atendido, para não abrir de novo.
@@ -1993,11 +2184,19 @@ function AjustesScreen({
   // Ao abrir o painel Backup, tenta reconectar ao Drive em silêncio (sem
   // abrir o seletor de contas): quem já conectou antes volta conectado.
   // Depois, o App verifica se o backup automático está vencido.
+  const autoBackupCheckRef = useRef(onAutoBackupCheck)
+  autoBackupCheckRef.current = onAutoBackupCheck
   useEffect(() => {
     if (panel !== 'backup') return
     let cancelled = false
     setLastDriveEmail(loadDriveMeta().email)
     setCloudLastBackup(loadDriveMeta().lastBackupAt)
+    // M17: o backup automático precisa ser verificado mesmo quando a
+    // sessão já está ativa — antes, o `return` mais abaixo pulava a
+    // verificação, então ligar o automático com o Drive já conectado não
+    // disparava nada até fechar e abrir o painel de novo. O efeito também
+    // roda quando a configuração do automático muda durante a sessão.
+    autoBackupCheckRef.current?.()
     if (getDriveEmail()) return
     setCloudReconnecting(true)
     void tryRestoreDriveSession().then((ok) => {
@@ -2008,8 +2207,8 @@ function AjustesScreen({
         setCloudLastBackup(loadDriveMeta().lastBackupAt)
       }
     })
-    onAutoBackupCheck?.()
-  }, [panel]) // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { cancelled = true }
+  }, [panel, store.settings.autoBackup, store.settings.lastAutoBackupAt]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Botão voltar do Android: fecha o popup "Backup interno" e depois volta
   // do painel aberto para a lista de Ajustes (o App volta para Hoje quando
@@ -2075,12 +2274,18 @@ function AjustesScreen({
     setCloudBusy('save')
     setCloudMsg('')
     try {
-      if (!isDriveSignedIn()) {
-        setCloudMsg('Conecte sua conta Google primeiro.')
+      // m19: um só upload por vez — o automático ou o menu não disputam o
+      // mesmo envio com o botão manual.
+      const result = await tryDriveUpload(async () => {
+        if (!isDriveSignedIn()) throw new Error('Conecte sua conta Google primeiro.')
+        const text = await onBuildBackupText()
+        return uploadBackupToDrive(cloudBackupFileName(), text)
+      })
+      if (!result.ok) {
+        setCloudMsg('Já há um backup em andamento. Aguarde concluir.')
         return
       }
-      const text = await onBuildBackupText()
-      const r = await uploadBackupToDrive(cloudBackupFileName(), text)
+      const r = result.value
       const savedAt = r.modifiedTime || new Date().toISOString()
       setCloudLastBackup(savedAt)
       const meta = loadDriveMeta()
@@ -2183,27 +2388,21 @@ function AjustesScreen({
         <p className="sectionlabel">Backup na nuvem (Google Drive)</p>
         <div className="card">
           <p className="muted">Salve o backup na pasta reservada ao Órbita no seu Google Drive e restaure em outro aparelho com a sua conta. Cada pessoa usa o próprio Drive — o backup é seu, não do desenvolvedor.</p>
-          {!isDriveConfigured() ? (
-            <p className="muted">O login com Google ainda não foi configurado neste aplicativo. Depois do cadastro no Google Cloud, este espaço passa a funcionar.</p>
-          ) : (
+          <p className="muted">{cloudEmail ? `Conectado como ${cloudEmail}.` : lastDriveEmail ? `Última conta: ${lastDriveEmail} — toque em Conectar para continuar.` : 'Nenhuma conta conectada.'}</p>
+          {cloudReconnecting && <p className="muted">Reconectando à conta Google…</p>}
+          {cloudLastBackup && <p className="muted">Último backup na nuvem: {fmtCloudDate(cloudLastBackup)}</p>}
+          {cloudEmail && (
             <>
-              <p className="muted">{cloudEmail ? `Conectado como ${cloudEmail}.` : lastDriveEmail ? `Última conta: ${lastDriveEmail} — toque em Conectar para continuar.` : 'Nenhuma conta conectada.'}</p>
-              {cloudReconnecting && <p className="muted">Reconectando à conta Google…</p>}
-              {cloudLastBackup && <p className="muted">Último backup na nuvem: {fmtCloudDate(cloudLastBackup)}</p>}
-              {cloudEmail && (
-                <>
-                  <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? <><span className="spinner small inline" />Salvando…</> : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
-                  <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? <><span className="spinner small inline" />Restaurando…</> : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
-                </>
-              )}
-              {cloudEmail ? (
-                <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? <><span className="spinner small inline" />Desconectando…</> : 'Desconectar'}</button>
-              ) : (
-                <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? <><span className="spinner small inline" />Conectando…</> : 'Conectar conta Google'}<small>Mostra as contas Google do aparelho para escolher.</small></button>
-              )}
-              {cloudMsg && <p className="muted">{cloudMsg}</p>}
+              <button className="btn purple block" onClick={() => void doCloudSave()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'save' ? <><span className="spinner small inline" />Salvando…</> : 'Salvar no Google Drive'}<small>Envia o backup JSON para a sua pasta do Drive.</small></button>
+              <button className="btn block" onClick={() => void doCloudRestore()} disabled={!cloudEmail || cloudBusy !== null}>{cloudBusy === 'restore' ? <><span className="spinner small inline" />Restaurando…</> : 'Restaurar do Google Drive'}<small>Baixa o backup mais recente — pede confirmação.</small></button>
             </>
           )}
+          {cloudEmail ? (
+            <button className="btn block" onClick={() => void doCloudDisconnect()} disabled={cloudBusy !== null}>{cloudBusy === 'disconnect' ? <><span className="spinner small inline" />Desconectando…</> : 'Desconectar'}</button>
+          ) : (
+            <button className="btn purple block" onClick={() => void doCloudConnect()} disabled={cloudBusy !== null}>{cloudBusy === 'connect' ? <><span className="spinner small inline" />Conectando…</> : 'Conectar conta Google'}<small>Mostra as contas Google do aparelho para escolher.</small></button>
+          )}
+          {cloudMsg && <p className="muted">{cloudMsg}</p>}
         </div>
         <p className="sectionlabel">Backup automático</p>
         <div className="card">
@@ -2292,7 +2491,7 @@ function AjustesScreen({
       </div>
       <button className="ajrow" onClick={onEditSettings}>
         <span className="ajicon purple"><ClockIcon size={20} /></span>
-        <span className="ajinfo"><b>Configurar carga horária</b><span>{store.settings.companyName ? `${store.settings.companyName} · Escala ${store.settings.scale} · ${fmtMinutes(store.settings.workdayMinutes)} por dia trabalhado` : 'Nome, cargo, escala e carga horária.'}</span></span>
+        <span className="ajinfo"><b>Configurar carga horária</b><span>{store.settings.companyName ? `${store.settings.companyName} · Escala ${store.settings.scale} · ${store.settings.scale === 'manual' ? `${fmtMinutes(Math.min(...store.settings.weeklyMinutes))} a ${fmtMinutes(Math.max(...store.settings.weeklyMinutes))} por dia da semana` : `${fmtMinutes(store.settings.workdayMinutes)} por dia trabalhado`}` : 'Nome, cargo, escala e carga horária.'}</span></span>
         <span className="ajchev"><ChevronRightIcon size={20} /></span>
       </button>
       <button className="ajrow" onClick={() => setPanel('backup')}>
@@ -2383,7 +2582,6 @@ export default function App() {
   const [autoStatus, setAutoStatus] = useState<AutoBackupStatusValue | null>(null)
   const [autoStatusInfoOpen, setAutoStatusInfoOpen] = useState(false)
   const autoStatusTimerRef = useRef<number | null>(null)
-  const autoBackupRunningRef = useRef(false)
   /** Lembrete de backup 3x por semana, na tela Hoje. */
   const [reminderVisible, setReminderVisible] = useState(false)
   /** O lembrete pediu para abrir o painel Backup dentro de Ajustes. */
@@ -2458,32 +2656,34 @@ export default function App() {
    * conta nem a reconexão silenciosa conseguiu entrar, e 'busy' se já
    * houver um backup em andamento. */
   async function runDriveBackupNow(markAuto: boolean): Promise<'done' | 'error' | 'no-account' | 'busy'> {
-    if (autoBackupRunningRef.current) return 'busy'
-    autoBackupRunningRef.current = true
     try {
-      if (!isDriveSignedIn()) {
-        const ok = await tryRestoreDriveSession()
-        if (!ok) return 'no-account'
-      }
-      showAutoStatus({ kind: 'running', text: 'Fazendo backup…' })
-      const text = await buildBackupJsonText()
-      const r = await uploadBackupToDrive(cloudBackupFileName(), text)
-      const savedAt = r.modifiedTime || new Date().toISOString()
-      if (markAuto) {
-        update((prev) => ({ ...prev, settings: { ...prev.settings, lastAutoBackupAt: savedAt } }))
-      }
-      const meta = loadDriveMeta()
-      saveDriveMeta({ ...meta, lastBackupAt: savedAt })
-      resetBackupReminder()
-      const d = new Date(savedAt)
-      showAutoStatus({ kind: 'done', text: `Backup feito às ${pad(d.getHours())}:${pad(d.getMinutes())}` })
-      return 'done'
+      // m19: um só upload por vez — o botão manual de Ajustes não disputa
+      // o mesmo envio com o automático ou o menu.
+      const result = await tryDriveUpload(async () => {
+        if (!isDriveSignedIn()) {
+          const ok = await tryRestoreDriveSession()
+          if (!ok) return 'no-account' as const
+        }
+        showAutoStatus({ kind: 'running', text: 'Fazendo backup…' })
+        const text = await buildBackupJsonText()
+        const r = await uploadBackupToDrive(cloudBackupFileName(), text)
+        const savedAt = r.modifiedTime || new Date().toISOString()
+        if (markAuto) {
+          update((prev) => ({ ...prev, settings: { ...prev.settings, lastAutoBackupAt: savedAt } }))
+        }
+        const meta = loadDriveMeta()
+        saveDriveMeta({ ...meta, lastBackupAt: savedAt })
+        resetBackupReminder()
+        const d = new Date(savedAt)
+        showAutoStatus({ kind: 'done', text: `Backup feito às ${pad(d.getHours())}:${pad(d.getMinutes())}` })
+        return 'done' as const
+      })
+      if (!result.ok) return 'busy'
+      return result.value
     } catch (e) {
       const detail = e instanceof Error ? e.message : 'Não foi possível concluir. Tente de novo.'
       showAutoStatus({ kind: 'error', text: 'Falha no backup', detail })
       return 'error'
-    } finally {
-      autoBackupRunningRef.current = false
     }
   }
 
@@ -2493,7 +2693,7 @@ export default function App() {
    * no Drive e mostra o status na barra superior. Nunca roda na primeira
    * abertura nem durante uma restauração. */
   async function runAutoBackupIfDue(): Promise<void> {
-    if (!configured || autoBackupRunningRef.current) return
+    if (!configured) return
     const mode = store.settings.autoBackup || 'off'
     if (mode === 'off') return
     const last = store.settings.lastAutoBackupAt || loadDriveMeta().lastBackupAt
@@ -2595,15 +2795,16 @@ export default function App() {
     try {
       const raw = JSON.parse(text) as Record<string, unknown>
       if (!raw || typeof raw !== 'object') return 'invalid'
-      // Formato novo (v3, igual à plataforma): {app, version, settings, punches, marks}.
-      // Formato antigo (v1): o próprio store espalhado na raiz {settings, punches, marks}.
-      const data = raw as unknown as Store
-      if (!Array.isArray(data.punches)) return 'invalid'
+      // C2: o backup inteiro é validado antes de aplicar — uma batida
+      // com hora inválida, uma marcação desconhecida ou uma escala
+      // inválida não pode entrar e quebrar o app na próxima abertura.
+      const data = validateBackupData(raw)
+      if (!data) return 'invalid'
       if (!opts?.skipConfirm && !window.confirm('Importar este backup substitui todos os dados atuais. Continuar?')) return 'cancelled'
       setStore({
-        settings: normalizeSettings(data.settings as Settings),
+        settings: normalizeSettings(data.settings),
         punches: data.punches,
-        marks: Array.isArray(data.marks) ? data.marks : [],
+        marks: data.marks,
       })
       setTab('hoje')
       return 'applied'
@@ -2619,15 +2820,9 @@ export default function App() {
   }
 
   function exportExcelReport() {
-    const batidas = store.punches.map((p) => ({
-      Data: p.date, 'Dia da semana': WEEKDAYS[parseDateKey(p.date).getDay()],
-      'Tipo de batida': PUNCH_LABEL[p.type], Hora: p.time, Tag: p.tag || '',
-      Localização: p.location || '', Descrição: p.note || '',
-    }))
-    const wb = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(batidas), 'Batidas')
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(store.marks.map((m) => ({ Data: m.date, Marcação: MARK_LABEL[m.kind], Observação: m.note || '' }))), 'Marcações')
-    XLSX.writeFile(wb, 'orbita-relatorio.xlsx')
+    // m20: o mesmo relatório do mês da tela Relatório (3 abas, nome datado).
+    const n = new Date()
+    exportReportExcel(store, { y: n.getFullYear(), m: n.getMonth() })
   }
 
   // Backup restaurado na primeira abertura (etapa 3): o backup já foi
@@ -2688,6 +2883,9 @@ export default function App() {
           setTab('hoje')
           setForm(null)
         }}
+        findMarkOnDate={(date) => store.marks.find((x) => x.date === date) ?? null}
+        onRemoveMark={(date) => update((prev) => ({ ...prev, marks: prev.marks.filter((x) => x.date !== date) }))}
+        countPunchesOnDate={(date) => store.punches.filter((p) => p.date === date).length}
       />
     )
   }
@@ -2732,6 +2930,7 @@ export default function App() {
           onRemovePhoto={(id) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo: undefined } : p)) }))}
           onAttachPhoto={(id, photo) => update((prev) => ({ ...prev, punches: prev.punches.map((p) => (p.id === id ? { ...p, photo } : p)) }))}
           onSaveSettings={(s) => update((prev) => ({ ...prev, settings: s }))}
+          onRemoveMark={(date) => update((prev) => ({ ...prev, marks: prev.marks.filter((x) => x.date !== date) }))}
         />
       )}
       {tab === 'calendario' && <CalendarioScreen store={store} onOpenDay={(date) => { setViewedDay(date); setTab('hoje') }} />}
@@ -2740,7 +2939,26 @@ export default function App() {
         <AjustesScreen
           store={store}
           onEditSettings={() => setEditingSettings(true)}
-          onClearAll={() => { update(() => ({ settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] })); setEditingSettings(false); setTab('hoje'); setShowRestore(true); setRestoredSummary(null) }}
+          onClearAll={() => {
+            // m22: apagar tudo zera o app — dia exibido, boas-vindas e os
+            // metas do Drive, do lembrete e do aviso de carga voltam ao
+            // zero, e a conta do Drive é desconectada.
+            update(() => ({ settings: { ...DEFAULT_SETTINGS }, punches: [], marks: [] }))
+            setEditingSettings(false)
+            setTab('hoje')
+            setViewedDay(null)
+            setShowWelcome(true)
+            setShowRestore(true)
+            setRestoredSummary(null)
+            setReminderVisible(false)
+            setAutoStatus(null)
+            try {
+              localStorage.removeItem('orbita-drive-v1')
+              localStorage.removeItem('orbita-backup-reminder-v1')
+              localStorage.removeItem('orbita-carga-11-aviso-v1')
+            } catch { /* ignora */ }
+            void signOutDrive().catch(() => { /* ignora */ })
+          }}
           onExportJson={exportJson}
           onImportJson={(f) => void importJson(f)}
           onExportExcel={exportExcelReport}
