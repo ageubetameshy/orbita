@@ -5,6 +5,7 @@ export declare class OrbitaGoogleAuthWeb implements OrbitaGoogleAuthPlugin {
         accessToken: string;
     }>;
     getAccessToken(): Promise<{
+        email: string;
         accessToken: string;
     }>;
     signOut(): Promise<void>;

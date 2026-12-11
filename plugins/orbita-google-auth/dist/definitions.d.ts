@@ -11,10 +11,13 @@ export interface OrbitaGoogleAuthPlugin {
         accessToken: string;
     }>;
     /**
-     * Devolve um token de acesso válido para a conta conectada. Renova o
-     * token quando preciso (o token anterior é invalidado antes).
+     * Devolve um token de acesso válido para a conta conectada, com o
+     * e-mail da conta que devolveu o token (m18: o app confere o e-mail
+     * com o guardado antes de restaurar a sessão). Renova o token quando
+     * preciso (o token anterior é invalidado antes).
      */
     getAccessToken(): Promise<{
+        email: string;
         accessToken: string;
     }>;
     /** Sai da conta Google e invalida o token. */
